@@ -5867,6 +5867,69 @@ function nucFechar(){ if(!NUC.el) return; NUC.el.hidden=true; document.body.styl
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&NUC.el&&!NUC.el.hidden) nucFechar(); });
 // o botão 🌵 do topo passa a abrir o Núcleo (a lista completa continua em "≡ Ver tudo" e no Enter da pesquisa das OTs)
 (()=>{ const b=$("#btnPq"); if(b){ b.onclick=()=>nucAbrir(); b.title="Núcleo CACTUS — pergunte o que precisar"; } })();
+// ====================================================================== ✨ CLAUDE NO NÚCLEO CACTUS (29/11/2026)
+// Perguntas abertas / de análise ("quanto faturei em novembro?", "que célula tem mais reincidências?") vão ao Claude
+// pela função "cactus-ia" do Supabase (a chave da Anthropic fica lá). As perguntas simples (PLC, cliente, contacto, OT)
+// continuam no robô local, grátis e sem rede. Vai só um resumo dos dados: SEM nomes, contactos, moradas, contas nem passwords.
+const IA={hist:[], aPensar:false};
+const IA_ANALISE=/\b(quant[oa]s?|porqu[eê]|por que|m[eé]dia|total|compar|melhor|pior|mais|menos|resum|tend[eê]ncia|fatur|ganh|receb|valor|euros?|produtiv|reincid|an[aá]lis|estat[ií]stic|percent|%|semana|m[eê]s|meta|evolu|previs|quais|ranking|top|dica|conselho|como (posso|melhor)|o que (fiz|falta)|explica)\b/i;
+function iaQuer(q,R){ // decide se a pergunta vai ao Claude
+  const n=norm(q); if(/^(claude|ia)\b|\b(pergunta ao claude|claude)\b/.test(n)) return true;
+  if(!R) return false; const I=R.I;
+  const pesquisaDireta=I.plc||I.tel||I.ot||I.cp||I.celula!=null;
+  if(pesquisaDireta&&!IA_ANALISE.test(n)) return false;
+  if(IA_ANALISE.test(n)) return true;
+  return !R.plcs.length&&!R.ots.length&&n.split(/\s+/).length>=3;   // nada encontrado e parece uma frase
+}
+// resumo dos dados para o Claude (anónimo): 1 linha por OT + resumo financeiro dos últimos meses
+function iaContexto(){
+  const lim=pqIso(new Date(Date.now()-150*86400000)), L=["OTs (data|início|fim|duração_min|estado|tipo_OT|tipo_tarefa|categoria|tecnologia|célula|PLC|localidade|CP4|reincidência|agendamento):"];
+  const ots=[]; for(const d of DIAS||[]){ if(!/^\d{4}-\d{2}-\d{2}$/.test(d.data)||d.data<lim||d.data.startsWith("2000-")) continue; for(const o of d.ots||[]) ots.push([d,o]); }
+  ots.sort((a,b)=>a[0].data.localeCompare(b[0].data));
+  for(const [d,o] of ots){ const c=o.campos||{}, m=c["Morada Completa"]||c.Morada||"", cp=(m.match(/\b(\d{4})-\d{3}\b/)||[])[1]||"";
+    let rein=""; try{ rein=reinDe(o)?"sim":""; }catch(_){ }
+    L.push([d.data,c["Hora início"],c["Hora fim"],o.rel?.duracao??"",realizada(o)?"Realizada":(c.Estado||""),c["Tipo de OT"],c["Tipo de tarefa"],c.Categoria,c.Tecnologia,c["Célula"],c.PLC,nucLoc(m),cp,rein,o.rel?.agendamento||""]
+      .map(v=>String(v??"").replace(/[|\n]/g," ").trim()).join("|")); }
+  // finanças (o que a vista Finanças mostra), últimos 4 meses, sem listas grandes
+  if(typeof FINC!=="undefined"&&FINC&&FINC.por_mes){
+    const enxuto=(x,p)=>{ if(x==null||typeof x!=="object") return x; if(Array.isArray(x)) return x.length>45?`[${x.length} itens]`:x.map(v=>enxuto(v,p+1));
+      if(p>3) return "{…}"; const o={}; for(const [k,v] of Object.entries(x)){ if(/nome|cliente|morada|contacto|telefone|nif|conta|password/i.test(k)) continue; o[k]=enxuto(v,p+1); } return o; };
+    L.push("\nFINANÇAS por mês (AAAAMM; valores sem IVA; mão de obra + material; prod = produtividade/meta):");
+    for(const m of (FINC.meses||[]).slice(0,4)){ let M=FINC.por_mes[m]; try{ M=finComTelemovel(M); }catch(_){ } L.push(m+": "+JSON.stringify(enxuto(M,0)).slice(0,22000)); }
+  }
+  L.push(`\nHoje: ${pqIso(new Date())}. Técnico: Carlos (CR Telecom).`);
+  return L.join("\n").slice(0,250000);
+}
+async function iaPerguntar(q,porVoz){
+  if(IA.aPensar) return; if(navigator.onLine===false){ nucMostrar({t:"Sem rede: o Claude precisa de internet. As perguntas sobre PLCs, clientes, contactos e OTs continuam a funcionar sem rede.",tipo:"nada"},null); return; }
+  IA.aPensar=true; NUC.estado="CLAUDE A PENSAR"; nucEstado(); nucFocar(NUC.hubs); $("#nucOla").style.opacity=".25";
+  const box=$("#nucResp"); box.hidden=false; box.innerHTML=`<div class="k"><span>✨ CLAUDE · A PENSAR…</span></div><div class="t" style="opacity:.7">A analisar as suas OTs e finanças…</div>`;
+  try{
+    const t=await token(); if(!t) throw new Error("Sessão terminada. Entre de novo.");
+    const r=await fetch(`${SUPA_URL}/functions/v1/cactus-ia`,{method:"POST",headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t,"Content-Type":"application/json"},
+      body:JSON.stringify({pergunta:q,contexto:iaContexto(),historico:IA.hist})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||!j.ok) throw new Error(j.erro||("erro "+r.status));
+    IA.hist.push({role:"user",content:q},{role:"assistant",content:j.resposta}); IA.hist=IA.hist.slice(-6);
+    box.innerHTML=`<div class="k"><span>✨ RESPOSTA DO CLAUDE</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t" style="white-space:pre-line">${esc(j.resposta.replace(/\*\*/g,""))}</div><div class="nuc-bts"><button type="button" data-nlista="1">≡ Ver OTs</button></div>`;
+    NUC.estado="PRONTO"; nucEstado(); if(porVoz&&NUC.falar) nucFalar(j.resposta.replace(/[*•#]/g," "));
+  }catch(e){
+    const m=String(e.message||e), rede=/fetch|network|abort/i.test(m);
+    box.innerHTML=`<div class="k"><span>✨ CLAUDE</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(rede?"Sem ligação ao Claude agora (rede fraca?). Tente daqui a pouco.":m)}</div>`;
+    NUC.estado="ERRO"; nucEstado();
+  }finally{ IA.aPensar=false; }
+}
+// mostra uma resposta "local" no cartão (usado no aviso sem rede)
+function nucMostrar(F,R){ const box=$("#nucResp"); box.hidden=false; box.innerHTML=`<div class="k"><span>RESPOSTA</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(F.t)}</div>`; }
+// liga ao Núcleo: as perguntas de análise vão ao Claude; nas respostas locais aparece o botão "✨ Perguntar ao Claude"
+{ const _p=nucPerguntar;
+  nucPerguntar=function(q,porVoz){ q=String(q||"").trim(); if(q.length<2) return;
+    let R=null; try{ R=pqProcurar(q); }catch(_){ }
+    if(iaQuer(q,R)){ NUC.q=q; try{ PQ.q=q; pqGuardarRec(); }catch(_){ } return iaPerguntar(q.replace(/^(claude|ia)[,:]?\s*/i,""),porVoz); }
+    _p(q,porVoz);
+    setTimeout(()=>{ const b=$("#nucResp .nuc-bts"); if(b&&!b.querySelector("[data-nclaude]")){ const x=document.createElement("button"); x.type="button"; x.dataset.nclaude="1"; x.textContent="✨ Perguntar ao Claude"; b.appendChild(x); } },450);
+  }; }
+document.addEventListener("click",e=>{ if(e.target.closest("[data-nclaude]")&&NUC.q) iaPerguntar(NUC.q,false); });
 // <<< MODULOS CACTUS (fim)
 $("#btnSair").onclick=async()=>{
   $("#menu3Pop").hidden=true;
