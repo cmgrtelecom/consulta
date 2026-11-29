@@ -5877,7 +5877,7 @@ try{ CONV.maos=localStorage.getItem("cr-nuc-maos")==="1"; CONV.voz=localStorage.
 const CONV_FIM=/\b(obrigad[oa]|termina[r]?|parar|para de ouvir|chega|at[eé] logo|at[eé] j[aá]|adeus|desliga)\b/i;
 const CONV_FUNDO=/\b(a fundo|em detalhe|detalhad|profund|analisa bem|relat[oó]rio completo)\b/i;
 (()=>{ const st=document.createElement("style"); st.textContent=`
-.nuc-conv{position:absolute;left:10px;right:10px;bottom:calc(98px + env(safe-area-inset-bottom,0px));max-width:640px;margin:0 auto;max-height:58vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px;scroll-behavior:smooth;mask-image:linear-gradient(to bottom,transparent 0,#000 18px)}
+.nuc-conv{position:absolute;left:10px;right:10px;bottom:calc(98px + env(safe-area-inset-bottom,0px));max-width:640px;margin:0 auto;max-height:62vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px;scroll-behavior:smooth;mask-image:linear-gradient(to bottom,transparent 0,#000 18px)}
 .nb{max-width:88%;padding:10px 13px;font-size:15.5px;line-height:1.5;color:#e6f2f5;background:rgba(14,32,44,.9);border:1px solid #2f6b78;border-radius:16px 16px 16px 5px;backdrop-filter:blur(6px);animation:nbIn .25s ease-out}
 .nb.eu{align-self:flex-end;background:#1f7f8c;border-color:#1f7f8c;color:#fff;border-radius:16px 16px 5px 16px}
 .nb .q{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1.5px;color:#7fe3ec;margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
@@ -5888,12 +5888,16 @@ const CONV_FUNDO=/\b(a fundo|em detalhe|detalhad|profund|analisa bem|relat[oó]r
 .nb-sug{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .nb-sug button,.nb-sug a{font:inherit;font-size:13px;font-weight:600;text-decoration:none;padding:6px 11px;border-radius:999px;border:1px solid #2f6b78;background:transparent;color:#cfe6ec;cursor:pointer}
 .nb-sug .ac{background:#1f7f8c;border-color:#1f7f8c;color:#fff}
-.nuc-ctl{position:absolute;right:12px;top:calc(62px + env(safe-area-inset-top,0px));display:flex;flex-direction:column;gap:6px;z-index:2}
-.nuc-ctl button{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#8fb3c2;background:rgba(6,11,18,.6);border:1px solid #23485f;border-radius:999px;padding:6px 10px;cursor:pointer;text-align:right}
+.nuc-ctl{position:absolute;right:12px;top:calc(10px + env(safe-area-inset-top,0px));display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:3}
+.nuc-ctl .menu{display:none;flex-direction:column;gap:6px;align-items:flex-end}.nuc-ctl.aberto .menu{display:flex}
+.nuc.conv #nucSom,.nuc.conv .nuc-top .d{visibility:hidden}
+.nuc.conv.tem canvas{opacity:.35;transition:opacity .5s}
+.nuc-maos{position:absolute;left:10px;bottom:calc(92px + env(safe-area-inset-bottom,0px));font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#06141a;background:#7fe3ec;border-radius:999px;padding:4px 10px;z-index:3}
+.nuc-ctl button{font:12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#8fb3c2;background:rgba(6,11,18,.6);border:1px solid #23485f;border-radius:999px;padding:6px 10px;cursor:pointer;text-align:right}
 .nuc-ctl button.on{color:#06141a;background:#7fe3ec;border-color:#7fe3ec}
 .nuc-esf.fala{animation:nucFala .5s ease-in-out infinite alternate;box-shadow:0 0 0 6px #7fe3ec44,0 0 42px #7fe3ecaa}
 @keyframes nucFala{to{transform:scale(1.09)}}
-.nuc.conv .nuc-ola{transition:opacity .4s}.nuc.conv.tem .nuc-ola{opacity:.12!important}
+.nuc.conv.tem .nuc-ola{display:none}
 `; document.head.appendChild(st); })();
 // ----------------------------------------------------------- sons do "HUD" (Web Audio, sem ficheiros)
 let CONV_AC=null;
@@ -5906,7 +5910,25 @@ function convSom(tipo){ try{ CONV_AC=CONV_AC||new (window.AudioContext||window.w
 function convVozes(){ try{ const v=speechSynthesis.getVoices(); const pt=v.filter(x=>/^pt[-_]PT/i.test(x.lang)), br=v.filter(x=>/^pt/i.test(x.lang)&&!/^pt[-_]PT/i.test(x.lang)); return [...pt,...br]; }catch(_){ return []; } }
 function convVoz(){ const L=convVozes(); if(!L.length) return null;
   return L.find(x=>x.name===CONV.voz)||L.find(x=>/duarte|male|mascul|homem|cristiano|ricardo|antonio|daniel/i.test(x.name)&&/^pt[-_]PT/i.test(x.lang))||L[0]; }
-function convFalar(texto,depois){
+// voz natural (Azure "Duarte", pela função cactus-voz); se não houver, a voz do telemóvel
+let CONV_AUDIO=null, CONV_NEURAL=true;
+async function convFalar(texto,depois){
+  if(!NUC.falar){ depois&&depois(); return; }
+  if(CONV_NEURAL&&navigator.onLine!==false){
+    const marca=Symbol(); CONV.falaId=marca; CONV.falando=true; $("#nucEsf")?.classList.add("fala");
+    try{ const t=await token(); const r=await fetch(`${SUPA_URL}/functions/v1/cactus-voz`,{method:"POST",headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t,"Content-Type":"application/json"},body:JSON.stringify({texto:String(texto).replace(/PLC-/g,"PLC ")})});
+      if(CONV.falaId!==marca) return;
+      if(r.status===501||r.status===404) CONV_NEURAL=false;
+      if(!r.ok) throw new Error("voz "+r.status);
+      const url=URL.createObjectURL(await r.blob()); if(CONV.falaId!==marca){ URL.revokeObjectURL(url); return; }
+      const a=new Audio(url); CONV_AUDIO=a;
+      const fim=()=>{ URL.revokeObjectURL(url); if(CONV_AUDIO===a){ CONV_AUDIO=null; CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); } };
+      a.onended=fim; a.onerror=fim; await a.play(); return;
+    }catch(_){ if(CONV.falaId!==marca) return; CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); }
+  }
+  convFalarTel(texto,depois);
+}
+function convFalarTel(texto,depois){
   const s=window.speechSynthesis; if(!s||!NUC.falar){ depois&&depois(); return; }
   try{ s.cancel(); }catch(_){ }
   const limpo=String(texto).replace(/PLC-/g,"PLC ").replace(/(\d)-(\d)/g,"$1 $2").replace(/[*•#_]/g," ").replace(/€/g," euros");
@@ -5914,11 +5936,11 @@ function convFalar(texto,depois){
   CONV.falando=true; $("#nucEsf")?.classList.add("fala");
   const fala=()=>{ if(i>=partes.length){ CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); return; }
     const u=new SpeechSynthesisUtterance(partes[i++].trim()); if(v){ u.voice=v; u.lang=v.lang; } else u.lang="pt-PT";
-    u.rate=1.02; u.pitch=0.82; u.onend=fala; u.onerror=()=>{ CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); };
+    u.rate=1.0; u.pitch=1.0; u.onend=fala; u.onerror=()=>{ CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); };
     s.speak(u); };
   fala();
 }
-function convPararFala(){ try{ speechSynthesis.cancel(); }catch(_){ } CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); }
+function convPararFala(){ CONV.falaId=null; try{ if(CONV_AUDIO){ const a=CONV_AUDIO; CONV_AUDIO=null; a.pause(); } }catch(_){ } try{ speechSynthesis.cancel(); }catch(_){ } CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); }
 // ----------------------------------------------------------- bolhas
 function convHTML(m){
   if(m.quem==="eu") return `<div class="nb eu">${esc(m.texto)}</div>`;
@@ -5929,7 +5951,7 @@ function convHTML(m){
 }
 let CONV_ID=0;
 function convPor(m){ m.id=m.id||++CONV_ID; m.hora=new Date().toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"}); CONV.msgs.push(m); CONV.msgs=CONV.msgs.slice(-40); convDesenhar(); return m; }
-function convDesenhar(){ const el=$("#nucConv"); if(!el) return; el.innerHTML=CONV.msgs.map(convHTML).join(""); el.scrollTop=el.scrollHeight; NUC.el?.classList.toggle("tem",CONV.msgs.length>0); }
+function convDesenhar(){ const el=$("#nucConv"); if(!el) return; el.innerHTML=CONV.msgs.slice(-4).map(convHTML).join(""); el.scrollTop=el.scrollHeight; NUC.el?.classList.toggle("tem",CONV.msgs.length>0); }
 // ----------------------------------------------------------- resumo do dia (local, grátis)
 function convResumo(){
   const hoje=pqIso(new Date()), d=(DIAS||[]).find(x=>x.data===hoje), h=new Date().getHours(), n=PV?.eu?.nome?String(PV.eu.nome).split(" ")[0]:"Carlos";
@@ -6049,7 +6071,8 @@ function convAcao(a){
 }
 // ----------------------------------------------------------- controlos e ligação ao Núcleo
 function convCtl(){ const c=$("#nucCtl"); if(!c) return;
-  c.innerHTML=`<button type="button" data-cmaos="1" class="${CONV.maos?"on":""}">${CONV.maos?"● MÃOS LIVRES":"MÃOS LIVRES"}</button><button type="button" data-cvoz="1">VOZ ▸</button><button type="button" data-cnova="1">NOVA CONVERSA</button>`;
+  c.innerHTML=`<button type="button" data-cmenu="1" aria-label="Opções">⋯</button><div class="menu"><button type="button" data-cmaos="1" class="${CONV.maos?"on":""}">${CONV.maos?"● MÃOS LIVRES":"MÃOS LIVRES"}</button><button type="button" data-cfalar="1">${NUC.falar?"🔊 VOZ LIGADA":"🔇 VOZ DESLIGADA"}</button><button type="button" data-cvoz="1">MUDAR VOZ ▸</button><button type="button" data-cnova="1">NOVA CONVERSA</button></div>`;
+  let mb=$("#nucMaos"); if(!mb&&NUC.el){ mb=document.createElement("div"); mb.id="nucMaos"; mb.className="nuc-maos"; mb.textContent="● MÃOS LIVRES"; NUC.el.appendChild(mb); } if(mb) mb.hidden=!CONV.maos;
   try{ localStorage.setItem("cr-nuc-maos",CONV.maos?"1":"0"); }catch(_){ } }
 nucPerguntar=function(q,porVoz){ return convPerguntar(q,porVoz); };
 nucOuvir=function(){ CONV.silencios=0; convOuvir(false); };
@@ -6063,8 +6086,12 @@ nucOuvir=function(){ CONV.silencios=0; convOuvir(false); };
         const s=e.target.closest("[data-csug]"); if(s){ convPerguntar(s.dataset.csug,false); return; }
         const a=e.target.closest("[data-cac]"); if(a){ const [id,i]=a.dataset.cac.split("|"); const m=CONV.msgs.find(x=>String(x.id)===id); if(m&&m.acoes[+i]) convAcao(m.acoes[+i]); return; }
         const f=e.target.closest("[data-cfundo]"); if(f){ const m=CONV.msgs.find(x=>String(x.id)===f.dataset.cfundo); convIA(m?.pergunta||CONV.ultimaPerg,false,true); return; }
-        if(e.target.closest("[data-cmaos]")){ CONV.maos=!CONV.maos; convCtl(); if(CONV.maos){ convSom("abrir"); convOuvir(true); } else { try{ NUC.voz&&NUC.voz.stop(); }catch(_){ } } return; }
-        if(e.target.closest("[data-cvoz]")){ const L=convVozes(); if(!L.length){ toast("Este telemóvel não tem vozes em português instaladas."); return; }
+        if(e.target.closest("[data-cmenu]")){ $("#nucCtl").classList.toggle("aberto"); return; }
+        if(e.target.closest("[data-cfalar]")){ NUC.falar=!NUC.falar; try{ localStorage.setItem("cr-nuc-falar",NUC.falar?"1":"0"); }catch(_){ } if(!NUC.falar) convPararFala(); convCtl(); $("#nucCtl").classList.add("aberto"); return; }
+        if(e.target.closest("[data-cmaos]")){ $("#nucCtl").classList.remove("aberto"); CONV.maos=!CONV.maos; convCtl(); if(CONV.maos){ convSom("abrir"); convOuvir(true); } else { try{ NUC.voz&&NUC.voz.stop(); }catch(_){ } } return; }
+        if(e.target.closest("[data-cvoz]")&&CONV_NEURAL){ CONV_NEURAL=false; toast("Voz do telemóvel"); convFalar("Voz do telemóvel."); return; }
+        if(e.target.closest("[data-cvoz]")&&!CONV_NEURAL&&CONV.vozIdx>=convVozes().length-1){ CONV_NEURAL=true; CONV.vozIdx=-1; toast("Voz natural (Duarte)"); convFalar("Ao teu dispor, Carlos."); return; }
+        if(e.target.closest("[data-cvoz]")){ const L=convVozes(); CONV.vozIdx=(CONV.vozIdx??-1)+1; if(!L.length){ toast("Este telemóvel não tem vozes em português instaladas."); return; }
           const i=(L.findIndex(v=>v.name===convVoz()?.name)+1)%L.length; CONV.voz=L[i].name; try{ localStorage.setItem("cr-nuc-voz",CONV.voz); }catch(_){ }
           NUC.falar=true; toast("Voz: "+L[i].name); convFalar("Ao teu dispor, Carlos."); return; }
         if(e.target.closest("[data-cnova]")){ CONV.msgs=[]; CONV.hist=[]; CONV.ultimoIA=0; convDesenhar(); nucFocar([]); const r=convResumo(); convPor({quem:"c",resumo:true,...r}); return; }

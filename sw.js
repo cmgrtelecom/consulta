@@ -1,7 +1,7 @@
 // CR Telecom Consulta — service worker (permite instalar como app e receber notificações da pré-venda).
 // Página: rede com tempo máximo (3,5 s) e, se a rede for fraca ou não houver, abre logo a cópia guardada.
 // Bibliotecas (Leaflet…) e mosaicos dos mapas já vistos ficam guardados para funcionar sem rede. Dados: ver offline.js na página.
-const CACHE = "cr-consulta-v40";
+const CACHE = "cr-consulta-v42";
 const MAPAS = "cr-mapas-v1", MAPAS_MAX = 2500;
 const BASE = ["./", "./index.html", "./manifest.webmanifest?v=2", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE)).then(() => self.skipWaiting())); });
