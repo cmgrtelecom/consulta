@@ -5867,69 +5867,215 @@ function nucFechar(){ if(!NUC.el) return; NUC.el.hidden=true; document.body.styl
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&NUC.el&&!NUC.el.hidden) nucFechar(); });
 // o botão 🌵 do topo passa a abrir o Núcleo (a lista completa continua em "≡ Ver tudo" e no Enter da pesquisa das OTs)
 (()=>{ const b=$("#btnPq"); if(b){ b.onclick=()=>nucAbrir(); b.title="Núcleo CACTUS — pergunte o que precisar"; } })();
-// ====================================================================== ✨ CLAUDE NO NÚCLEO CACTUS (29/11/2026)
-// Perguntas abertas / de análise ("quanto faturei em novembro?", "que célula tem mais reincidências?") vão ao Claude
-// pela função "cactus-ia" do Supabase (a chave da Anthropic fica lá). As perguntas simples (PLC, cliente, contacto, OT)
-// continuam no robô local, grátis e sem rede. Vai só um resumo dos dados: SEM nomes, contactos, moradas, contas nem passwords.
-const IA={hist:[], aPensar:false};
-const IA_ANALISE=/\b(quant[oa]s?|porqu[eê]|por que|m[eé]dia|total|compar|melhor|pior|mais|menos|resum|tend[eê]ncia|fatur|ganh|receb|valor|euros?|produtiv|reincid|an[aá]lis|estat[ií]stic|percent|%|semana|m[eê]s|meta|evolu|previs|quais|ranking|top|dica|conselho|como (posso|melhor)|o que (fiz|falta)|explica)\b/i;
-function iaQuer(q,R){ // decide se a pergunta vai ao Claude
-  const n=norm(q); if(/^(claude|ia)\b|\b(pergunta ao claude|claude)\b/.test(n)) return true;
-  if(!R) return false; const I=R.I;
-  const pesquisaDireta=I.plc||I.tel||I.ot||I.cp||I.celula!=null;
-  if(pesquisaDireta&&!IA_ANALISE.test(n)) return false;
-  if(IA_ANALISE.test(n)) return true;
-  return !R.plcs.length&&!R.ots.length&&n.split(/\s+/).length>=3;   // nada encontrado e parece uma frase
+// ====================================================================== 🗣️ NÚCLEO CACTUS — MODO CONVERSA (29/11/2026)
+// Conversa contínua com o "Cactus": bolhas, memória da conversa, resumo do dia ao abrir, mãos livres (ouve → responde →
+// volta a ouvir até "obrigado"), sugestões de seguimento e ações propostas (abrir OT, Waze, ligar, PLC, lista, rota do dia)
+// que só correm quando o Carlos toca. Pesquisas diretas (PLC, contacto, OT, CP, célula) → robô local (grátis, sem rede);
+// o resto → Claude (função "cactus-ia": Haiku; "a fundo" → Sonnet). Ao Claude vai só um resumo anónimo, com refs #n.
+const CONV={msgs:[], hist:[], refs:{}, maos:false, falando:false, ouvindo:false, aPensar:false, silencios:0, ultimoIA:0, ultimaPerg:"", voz:null, abriuHoje:""};
+try{ CONV.maos=localStorage.getItem("cr-nuc-maos")==="1"; CONV.voz=localStorage.getItem("cr-nuc-voz")||null; }catch(_){ }
+const CONV_FIM=/\b(obrigad[oa]|termina[r]?|parar|para de ouvir|chega|at[eé] logo|at[eé] j[aá]|adeus|desliga)\b/i;
+const CONV_FUNDO=/\b(a fundo|em detalhe|detalhad|profund|analisa bem|relat[oó]rio completo)\b/i;
+(()=>{ const st=document.createElement("style"); st.textContent=`
+.nuc-conv{position:absolute;left:10px;right:10px;bottom:calc(98px + env(safe-area-inset-bottom,0px));max-width:640px;margin:0 auto;max-height:58vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px;scroll-behavior:smooth;mask-image:linear-gradient(to bottom,transparent 0,#000 18px)}
+.nb{max-width:88%;padding:10px 13px;font-size:15.5px;line-height:1.5;color:#e6f2f5;background:rgba(14,32,44,.9);border:1px solid #2f6b78;border-radius:16px 16px 16px 5px;backdrop-filter:blur(6px);animation:nbIn .25s ease-out}
+.nb.eu{align-self:flex-end;background:#1f7f8c;border-color:#1f7f8c;color:#fff;border-radius:16px 16px 5px 16px}
+.nb .q{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1.5px;color:#7fe3ec;margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
+.nb .q small{color:#6f8f9c;letter-spacing:0}
+.nb.pensa .t::after{content:"";display:inline-block;width:22px;text-align:left;animation:nbPts 1.2s steps(4) infinite}
+@keyframes nbPts{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
+@keyframes nbIn{from{opacity:0;transform:translateY(6px)}}
+.nb-sug{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.nb-sug button,.nb-sug a{font:inherit;font-size:13px;font-weight:600;text-decoration:none;padding:6px 11px;border-radius:999px;border:1px solid #2f6b78;background:transparent;color:#cfe6ec;cursor:pointer}
+.nb-sug .ac{background:#1f7f8c;border-color:#1f7f8c;color:#fff}
+.nuc-ctl{position:absolute;right:12px;top:calc(62px + env(safe-area-inset-top,0px));display:flex;flex-direction:column;gap:6px;z-index:2}
+.nuc-ctl button{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#8fb3c2;background:rgba(6,11,18,.6);border:1px solid #23485f;border-radius:999px;padding:6px 10px;cursor:pointer;text-align:right}
+.nuc-ctl button.on{color:#06141a;background:#7fe3ec;border-color:#7fe3ec}
+.nuc-esf.fala{animation:nucFala .5s ease-in-out infinite alternate;box-shadow:0 0 0 6px #7fe3ec44,0 0 42px #7fe3ecaa}
+@keyframes nucFala{to{transform:scale(1.09)}}
+.nuc.conv .nuc-ola{transition:opacity .4s}.nuc.conv.tem .nuc-ola{opacity:.12!important}
+`; document.head.appendChild(st); })();
+// ----------------------------------------------------------- sons do "HUD" (Web Audio, sem ficheiros)
+let CONV_AC=null;
+function convSom(tipo){ try{ CONV_AC=CONV_AC||new (window.AudioContext||window.webkitAudioContext)(); const ac=CONV_AC, t=ac.currentTime;
+  const nota=(f,a,d,g=0.06)=>{ const o=ac.createOscillator(), v=ac.createGain(); o.type="sine"; o.frequency.setValueAtTime(f,t+a); v.gain.setValueAtTime(0,t+a); v.gain.linearRampToValueAtTime(g,t+a+0.015); v.gain.exponentialRampToValueAtTime(0.0001,t+a+d); o.connect(v).connect(ac.destination); o.start(t+a); o.stop(t+a+d+0.02); };
+  if(tipo==="ouvir"){ nota(660,0,.09); nota(990,.08,.12); } else if(tipo==="fim"){ nota(880,0,.08); nota(587,.07,.12); }
+  else if(tipo==="resp"){ nota(1175,0,.06,.04); nota(1568,.06,.1,.035); } else if(tipo==="abrir"){ nota(392,0,.12,.05); nota(587,.1,.12,.05); nota(784,.2,.2,.05); }
+}catch(_){ } }
+// ----------------------------------------------------------- voz "estilo mordomo": grave, calma, pt-PT (voz do próprio telemóvel)
+function convVozes(){ try{ const v=speechSynthesis.getVoices(); const pt=v.filter(x=>/^pt[-_]PT/i.test(x.lang)), br=v.filter(x=>/^pt/i.test(x.lang)&&!/^pt[-_]PT/i.test(x.lang)); return [...pt,...br]; }catch(_){ return []; } }
+function convVoz(){ const L=convVozes(); if(!L.length) return null;
+  return L.find(x=>x.name===CONV.voz)||L.find(x=>/duarte|male|mascul|homem|cristiano|ricardo|antonio|daniel/i.test(x.name)&&/^pt[-_]PT/i.test(x.lang))||L[0]; }
+function convFalar(texto,depois){
+  const s=window.speechSynthesis; if(!s||!NUC.falar){ depois&&depois(); return; }
+  try{ s.cancel(); }catch(_){ }
+  const limpo=String(texto).replace(/PLC-/g,"PLC ").replace(/(\d)-(\d)/g,"$1 $2").replace(/[*•#_]/g," ").replace(/€/g," euros");
+  const partes=limpo.match(/[^.!?]+[.!?]*/g)||[limpo]; let i=0; const v=convVoz();
+  CONV.falando=true; $("#nucEsf")?.classList.add("fala");
+  const fala=()=>{ if(i>=partes.length){ CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); return; }
+    const u=new SpeechSynthesisUtterance(partes[i++].trim()); if(v){ u.voice=v; u.lang=v.lang; } else u.lang="pt-PT";
+    u.rate=1.02; u.pitch=0.82; u.onend=fala; u.onerror=()=>{ CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); depois&&depois(); };
+    s.speak(u); };
+  fala();
 }
-// resumo dos dados para o Claude (anónimo): 1 linha por OT + resumo financeiro dos últimos meses
-function iaContexto(){
-  const lim=pqIso(new Date(Date.now()-150*86400000)), L=["OTs (data|início|fim|duração_min|estado|tipo_OT|tipo_tarefa|categoria|tecnologia|célula|PLC|localidade|CP4|reincidência|agendamento):"];
-  const ots=[]; for(const d of DIAS||[]){ if(!/^\d{4}-\d{2}-\d{2}$/.test(d.data)||d.data<lim||d.data.startsWith("2000-")) continue; for(const o of d.ots||[]) ots.push([d,o]); }
-  ots.sort((a,b)=>a[0].data.localeCompare(b[0].data));
-  for(const [d,o] of ots){ const c=o.campos||{}, m=c["Morada Completa"]||c.Morada||"", cp=(m.match(/\b(\d{4})-\d{3}\b/)||[])[1]||"";
-    let rein=""; try{ rein=reinDe(o)?"sim":""; }catch(_){ }
-    L.push([d.data,c["Hora início"],c["Hora fim"],o.rel?.duracao??"",realizada(o)?"Realizada":(c.Estado||""),c["Tipo de OT"],c["Tipo de tarefa"],c.Categoria,c.Tecnologia,c["Célula"],c.PLC,nucLoc(m),cp,rein,o.rel?.agendamento||""]
-      .map(v=>String(v??"").replace(/[|\n]/g," ").trim()).join("|")); }
-  // finanças (o que a vista Finanças mostra), últimos 4 meses, sem listas grandes
+function convPararFala(){ try{ speechSynthesis.cancel(); }catch(_){ } CONV.falando=false; $("#nucEsf")?.classList.remove("fala"); }
+// ----------------------------------------------------------- bolhas
+function convHTML(m){
+  if(m.quem==="eu") return `<div class="nb eu">${esc(m.texto)}</div>`;
+  const sug=(m.sugestoes||[]).map(s=>`<button type="button" data-csug="${esc(s)}">${esc(s)}</button>`).join("");
+  const ac=(m.acoes||[]).map((a,i)=>`<button type="button" class="ac" data-cac="${m.id}|${i}">${esc(a.rotulo||a.tipo)}</button>`).join("");
+  const extra=m.extra||"", fundo=m.ia&&!m.profundo?`<button type="button" data-cfundo="${m.id}">🔬 Analisar a fundo</button>`:"";
+  return `<div class="nb${m.pensa?" pensa":""}" id="nb${m.id}"><div class="q"><span>${m.ia?(m.profundo?"🔬 CACTUS · ANÁLISE":"✨ CACTUS"):m.resumo?"🌵 CACTUS · RESUMO DO DIA":"🌵 CACTUS"}</span><small>${m.hora||""}</small></div><div class="t">${esc(m.texto)}</div>${extra}${(sug||ac||fundo)?`<div class="nb-sug">${ac}${sug}${fundo}</div>`:""}</div>`;
+}
+let CONV_ID=0;
+function convPor(m){ m.id=m.id||++CONV_ID; m.hora=new Date().toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"}); CONV.msgs.push(m); CONV.msgs=CONV.msgs.slice(-40); convDesenhar(); return m; }
+function convDesenhar(){ const el=$("#nucConv"); if(!el) return; el.innerHTML=CONV.msgs.map(convHTML).join(""); el.scrollTop=el.scrollHeight; NUC.el?.classList.toggle("tem",CONV.msgs.length>0); }
+// ----------------------------------------------------------- resumo do dia (local, grátis)
+function convResumo(){
+  const hoje=pqIso(new Date()), d=(DIAS||[]).find(x=>x.data===hoje), h=new Date().getHours(), n=PV?.eu?.nome?String(PV.eu.nome).split(" ")[0]:"Carlos";
+  const ola=`${h<6?"Boa noite":h<13?"Bom dia":h<20?"Boa tarde":"Boa noite"}, ${n}.`;
+  if(!d||!(d.ots||[]).length) return {texto:`${ola} Ainda não tenho OTs de hoje na Consulta. Quando a agenda chegar, faço-te o resumo. Entretanto, em que posso ajudar?`, sugestoes:["Como correu a semana?","Resumo deste mês","OTs de ontem"]};
+  const ots=[...d.ots].sort((a,b)=>String(a.campos["Hora início"]||"99").localeCompare(String(b.campos["Hora início"]||"99")));
+  const ok=ots.filter(realizada).length, agora=new Date().toTimeString().slice(0,5);
+  const prox=ots.find(o=>!realizada(o)&&String(o.campos["Hora início"]||"99")>=agora)||ots.find(o=>!realizada(o));
+  const semPlc=ots.filter(o=>o.campos.PLC&&!plcCliente(o.campos).plc).length;
+  let pol=0; try{ pol=ots.filter(o=>!realizada(o)&&polPrecisa(o)).length; }catch(_){ }
+  let t=`${ola} Hoje tens ${ots.length} OT${ots.length>1?"s":""}`+(ok?`, ${ok} já realizada${ok>1?"s":""}.`:".");
+  if(prox){ const c=prox.campos, loc=nucTit(nucLoc(c["Morada Completa"]||c.Morada)); t+=` A próxima é ${c["Hora início"]?"às "+c["Hora início"].replace(/^0/,"").replace(":00","h").replace(":","h"):"sem hora marcada"}${loc?" em "+loc:""}${c["Tipo de OT"]?", "+String(c["Tipo de OT"]).toLowerCase():""}.`; }
+  else t+=" Não há mais nenhuma por fazer — bom trabalho.";
+  if(semPlc) t+=` ${semPlc} PLC${semPlc>1?"s":""} sem coordenadas.`;
+  if(pol) t+=` Atenção: ${pol} junto a estrada com policiamento.`;
+  const acoes=[]; if(prox){ const r=convRef(d,prox); acoes.push({tipo:"waze",ref:r,rotulo:"🚗 Ir para a próxima"},{tipo:"abrir_ot",ref:r,rotulo:"📋 Abrir a OT"}); }
+  if(ots.filter(o=>!realizada(o)).length>1) acoes.push({tipo:"rota_dia",rotulo:"🗺️ Rota do dia"});
+  return {texto:t, acoes, sugestoes:["Quanto falta para a meta?","Como correu ontem?"]};
+}
+// ----------------------------------------------------------- referências anónimas #n → OT (só o telemóvel sabe)
+function convRef(d,o){ const k=d.data+"|"+o.id; for(const [r,v] of Object.entries(CONV.refs)) if(v===k) return r; const r="#"+(Object.keys(CONV.refs).length+1); CONV.refs[r]=k; return r; }
+function convOT(ref){ const k=CONV.refs[ref]; if(!k) return null; const [dd,id]=k.split("|"); const d=(DIAS||[]).find(x=>x.data===dd); const o=d&&(d.ots||[]).find(x=>String(x.id)===id); return o?{d,o}:null; }
+function convContexto(){
+  const lim=pqIso(new Date(Date.now()-120*86400000)), hoje=pqIso(new Date()), L=[];
+  const linha=(d,o)=>{ const c=o.campos||{}, m=c["Morada Completa"]||c.Morada||"", cp=(m.match(/\b(\d{4})-\d{3}\b/)||[])[1]||"";
+    let rein="", pol=""; try{ rein=reinDe(o)?"reincidência":""; }catch(_){ } try{ pol=polPrecisa(o)?"policiamento":""; }catch(_){ }
+    return [convRef(d,o),d.data,c["Hora início"],c["Hora fim"],o.rel?.duracao??"",realizada(o)?"Realizada":(c.Estado||""),c["Tipo de OT"],c["Tipo de tarefa"],c.Tecnologia,c["Célula"],c.PLC,c.PLC&&!plcCliente(c).plc?"PLC sem coord":"",nucLoc(m),cp,rein,pol,o.rel?.agendamento||""]
+      .map(v=>String(v??"").replace(/[|\n]/g," ").trim()).join("|"); };
+  const dh=(DIAS||[]).find(x=>x.data===hoje);
+  L.push("AGENDA DE HOJE (ref|data|início|fim|duração_min|estado|tipo_OT|tarefa|tecnologia|célula|PLC|aviso_PLC|localidade|CP4|reincidência|policiamento|agendamento):");
+  if(dh) for(const o of [...dh.ots].sort((a,b)=>String(a.campos["Hora início"]||"99").localeCompare(String(b.campos["Hora início"]||"99")))) L.push(linha(dh,o)); else L.push("(sem OTs de hoje)");
+  L.push("\nOTs DOS ÚLTIMOS 120 DIAS (mesmo formato):");
+  const ots=[]; for(const d of DIAS||[]){ if(!/^\d{4}-\d{2}-\d{2}$/.test(d.data)||d.data<lim||d.data>=hoje||d.data.startsWith("2000-")) continue; for(const o of d.ots||[]) ots.push([d,o]); }
+  ots.sort((a,b)=>a[0].data.localeCompare(b[0].data)); for(const [d,o] of ots) L.push(linha(d,o));
   if(typeof FINC!=="undefined"&&FINC&&FINC.por_mes){
     const enxuto=(x,p)=>{ if(x==null||typeof x!=="object") return x; if(Array.isArray(x)) return x.length>45?`[${x.length} itens]`:x.map(v=>enxuto(v,p+1));
       if(p>3) return "{…}"; const o={}; for(const [k,v] of Object.entries(x)){ if(/nome|cliente|morada|contacto|telefone|nif|conta|password/i.test(k)) continue; o[k]=enxuto(v,p+1); } return o; };
-    L.push("\nFINANÇAS por mês (AAAAMM; valores sem IVA; mão de obra + material; prod = produtividade/meta):");
+    L.push("\nFINANÇAS por mês (AAAAMM; sem IVA; mão de obra + material; prod = produtividade e meta diária):");
     for(const m of (FINC.meses||[]).slice(0,4)){ let M=FINC.por_mes[m]; try{ M=finComTelemovel(M); }catch(_){ } L.push(m+": "+JSON.stringify(enxuto(M,0)).slice(0,22000)); }
   }
-  L.push(`\nHoje: ${pqIso(new Date())}. Técnico: Carlos (CR Telecom).`);
   return L.join("\n").slice(0,250000);
 }
-async function iaPerguntar(q,porVoz){
-  if(IA.aPensar) return; if(navigator.onLine===false){ nucMostrar({t:"Sem rede: o Claude precisa de internet. As perguntas sobre PLCs, clientes, contactos e OTs continuam a funcionar sem rede.",tipo:"nada"},null); return; }
-  IA.aPensar=true; NUC.estado="CLAUDE A PENSAR"; nucEstado(); nucFocar(NUC.hubs); $("#nucOla").style.opacity=".25";
-  const box=$("#nucResp"); box.hidden=false; box.innerHTML=`<div class="k"><span>✨ CLAUDE · A PENSAR…</span></div><div class="t" style="opacity:.7">A analisar as suas OTs e finanças…</div>`;
+// ----------------------------------------------------------- decidir: robô local ou Claude
+function convDireta(q,R,seguimento){ const I=R?.I; if(!I) return false; const n=norm(q);
+  if(IA_ANALISE_C.test(n)) return false;
+  if(I.plc||I.tel||I.ot||I.cp||I.celula!=null) return true;
+  const curta=R.ots.length&&!I.de&&I.txt.length&&I.txt.length<=3&&!I.nums.length&&n.split(/\s+/).length<=4;
+  if(curta&&R.ots[0].onde.some(x=>/^cliente/.test(x))) return true;                      // "maria silva"
+  if(curta&&!seguimento&&R.ots[0].onde.some(x=>/morada/.test(x))) return true;           // "rua da igreja" (num seguimento, "e em Fafe?" vai ao Claude)
+  return false; }
+const IA_ANALISE_C=/\b(quant[oa]s?|porqu[eê]|por que|m[eé]dia|total|compar|melhor|pior|resum|tend[eê]ncia|fatur|ganh|receb|valor|euros?|produtiv|reincid|an[aá]lis|estat[ií]stic|percent|meta|evolu|previs|ranking|dica|conselho|como (posso|vou|estou|correu)|o que (fiz|falta|tenho)|explica|ajuda|correu|devo|sugere|planeia|organiza)\b/i;
+async function convPerguntar(q,porVoz,profundo){
+  q=String(q||"").trim(); if(q.length<2) return;
+  convPararFala(); CONV.ultimaPerg=q; NUC.q=q; try{ $("#nucIn").value=""; }catch(_){ } try{ PQ.q=q; pqGuardarRec(); }catch(_){ }
+  convPor({quem:"eu",texto:q});
+  if(CONV_FIM.test(norm(q))&&q.split(/\s+/).length<=4){ CONV.maos=false; convCtl(); const m=convPor({quem:"c",texto:"Ao teu dispor, Carlos. Até já."}); convFalar(m.texto); return; }
+  let R=null; try{ R=pqProcurar(q); }catch(_){ }
+  const seguimento=Date.now()-CONV.ultimoIA<180000&&q.split(/\s+/).length<=6;
+  if(!profundo&&(convDireta(q,R,seguimento)||navigator.onLine===false)){
+    const F=nucFrase(R); const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="ot"?[nucNoCli(F.r)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
+    nucFocar(alvo.filter(Boolean));
+    const m=convPor({quem:"c",texto:F.t+(navigator.onLine===false&&!convDireta(q,R)?" (Estou sem rede: para análises preciso de internet.)":""),extra:nucBotoes(F,R),sugestoes:[]});
+    convSom("resp"); convFalar(m.texto,()=>convDepois(porVoz)); return;
+  }
+  await convIA(q,porVoz,profundo||CONV_FUNDO.test(q));
+}
+async function convIA(q,porVoz,profundo){
+  if(CONV.aPensar) return; CONV.aPensar=true; NUC.estado=profundo?"A ANALISAR A FUNDO":"A PENSAR"; nucEstado(); nucFocar(NUC.hubs);
+  const m=convPor({quem:"c",ia:true,profundo,pensa:true,texto:profundo?"A analisar com mais cuidado":"A pensar"});
   try{
-    const t=await token(); if(!t) throw new Error("Sessão terminada. Entre de novo.");
+    const t=await token(); if(!t) throw new Error("A sessão terminou. Entra de novo na Consulta.");
+    const ctx=convContexto();
     const r=await fetch(`${SUPA_URL}/functions/v1/cactus-ia`,{method:"POST",headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t,"Content-Type":"application/json"},
-      body:JSON.stringify({pergunta:q,contexto:iaContexto(),historico:IA.hist})});
+      body:JSON.stringify({pergunta:q,contexto:ctx,historico:CONV.hist,profundo:!!profundo,agora:new Date().toLocaleString("pt-PT")})});
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.ok) throw new Error(j.erro||("erro "+r.status));
-    IA.hist.push({role:"user",content:q},{role:"assistant",content:j.resposta}); IA.hist=IA.hist.slice(-6);
-    box.innerHTML=`<div class="k"><span>✨ RESPOSTA DO CLAUDE</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t" style="white-space:pre-line">${esc(j.resposta.replace(/\*\*/g,""))}</div><div class="nuc-bts"><button type="button" data-nlista="1">≡ Ver OTs</button></div>`;
-    NUC.estado="PRONTO"; nucEstado(); if(porVoz&&NUC.falar) nucFalar(j.resposta.replace(/[*•#]/g," "));
+    CONV.hist.push({role:"user",content:q},{role:"assistant",content:j.bruto_assistente||j.texto}); CONV.hist=CONV.hist.slice(-10); CONV.ultimoIA=Date.now();
+    Object.assign(m,{pensa:false,texto:j.texto||"…",sugestoes:j.sugestoes||[],acoes:(j.acoes||[]).filter(a=>a&&a.tipo),pergunta:q});
+    const foco=(m.acoes||[]).map(a=>a.ref&&convOT(a.ref)).filter(Boolean).map(x=>NUC.nos.find(n=>n.tipo==="cli"&&n.ots.some(r=>r.o===x.o)));
+    nucFocar(foco.filter(Boolean)); convDesenhar(); convSom("resp"); NUC.estado="PRONTO"; nucEstado();
+    convFalar(m.texto,()=>convDepois(porVoz));
   }catch(e){
-    const m=String(e.message||e), rede=/fetch|network|abort/i.test(m);
-    box.innerHTML=`<div class="k"><span>✨ CLAUDE</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(rede?"Sem ligação ao Claude agora (rede fraca?). Tente daqui a pouco.":m)}</div>`;
-    NUC.estado="ERRO"; nucEstado();
-  }finally{ IA.aPensar=false; }
+    const s=String(e.message||e), rede=/fetch|network|abort|Failed/i.test(s);
+    Object.assign(m,{pensa:false,texto:rede?"Perdi a ligação por um momento. Tenta outra vez daqui a pouco; as pesquisas de PLC, clientes e OTs continuam a funcionar sem rede.":s,sugestoes:[],acoes:[]});
+    convDesenhar(); NUC.estado="ERRO"; nucEstado(); convFalar(m.texto,()=>convDepois(porVoz));
+  }finally{ CONV.aPensar=false; }
 }
-// mostra uma resposta "local" no cartão (usado no aviso sem rede)
-function nucMostrar(F,R){ const box=$("#nucResp"); box.hidden=false; box.innerHTML=`<div class="k"><span>RESPOSTA</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(F.t)}</div>`; }
-// liga ao Núcleo: as perguntas de análise vão ao Claude; nas respostas locais aparece o botão "✨ Perguntar ao Claude"
-{ const _p=nucPerguntar;
-  nucPerguntar=function(q,porVoz){ q=String(q||"").trim(); if(q.length<2) return;
-    let R=null; try{ R=pqProcurar(q); }catch(_){ }
-    if(iaQuer(q,R)){ NUC.q=q; try{ PQ.q=q; pqGuardarRec(); }catch(_){ } return iaPerguntar(q.replace(/^(claude|ia)[,:]?\s*/i,""),porVoz); }
-    _p(q,porVoz);
-    setTimeout(()=>{ const b=$("#nucResp .nuc-bts"); if(b&&!b.querySelector("[data-nclaude]")){ const x=document.createElement("button"); x.type="button"; x.dataset.nclaude="1"; x.textContent="✨ Perguntar ao Claude"; b.appendChild(x); } },450);
+function convDepois(porVoz){ if(CONV.maos&&NUC.el&&!NUC.el.hidden) setTimeout(()=>{ if(!CONV.falando&&!CONV.ouvindo) convOuvir(true); },350); }
+// ----------------------------------------------------------- ouvir (microfone)
+function convOuvir(auto){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition, b=$("#nucEsf");
+  if(!SR){ $("#nucIn").focus(); toast("Use o 🎤 do teclado para ditar."); return; }
+  if(CONV.ouvindo&&NUC.voz){ try{ NUC.voz.stop(); }catch(_){ } return; }
+  convPararFala();
+  const r=new SR(); r.lang="pt-PT"; r.interimResults=true; r.continuous=false; NUC.voz=r; CONV.ouvindo=true; b.classList.add("ouve"); NUC.estado="A ESCUTAR"; nucEstado(); convSom("ouvir"); let fim="";
+  r.onresult=e=>{ fim=[...e.results].map(x=>x[0].transcript).join(" "); $("#nucIn").value=fim; };
+  r.onerror=e=>{ if(e.error==="not-allowed"){ CONV.maos=false; convCtl(); toast("Autorize o microfone para esta página (ou use o 🎤 do teclado)."); } };
+  r.onend=()=>{ NUC.voz=null; CONV.ouvindo=false; b.classList.remove("ouve"); convSom("fim"); const t=fim.trim(); $("#nucIn").value="";
+    if(t){ CONV.silencios=0; convPerguntar(t,true); }
+    else { NUC.estado="EM ESPERA"; nucEstado(); if(auto&&CONV.maos&&++CONV.silencios<3) setTimeout(()=>convOuvir(true),600); else if(auto&&CONV.maos){ CONV.silencios=0; CONV.maos=false; convCtl(); const m=convPor({quem:"c",texto:"Fico em espera. Toca na esfera quando precisares."}); convFalar(m.texto); } } };
+  try{ r.start(); }catch(_){ NUC.voz=null; CONV.ouvindo=false; b.classList.remove("ouve"); }
+}
+// ----------------------------------------------------------- ações propostas (só correm com um toque)
+function convAcao(a){
+  const x=a.ref?convOT(a.ref):null, c=x?.o?.campos||{};
+  if(a.tipo==="abrir_ot"&&x){ nucFechar(); abrir(x.d.data,x.o.id); return; }
+  if(a.tipo==="waze"&&x){ const pc=plcCliente(c), mor=c["Morada Completa"]||c.Morada||""; const u=pc.cli?`https://waze.com/ul?ll=${pc.cli[0]},${pc.cli[1]}&navigate=yes`:mor?`https://waze.com/ul?q=${encodeURIComponent(mor)}&navigate=yes`:""; if(u) window.open(u,"_blank","noopener"); else toast("Esta OT não tem morada nem coordenadas."); return; }
+  if(a.tipo==="ligar"&&x){ const t=(String(c["Contacto de cliente"]||c["Contacto acompanhamento"]||"").match(/(?:\+?351)?\s*[29](?:[\s.-]?\d){8}/)||[])[0]; if(t) location.href="tel:"+pqDig(t).slice(-9); else toast("Esta OT não tem contacto."); return; }
+  if(a.tipo==="plc"&&a.plc){ convPerguntar(String(a.plc),false); return; }
+  if(a.tipo==="lista"){ nucFechar(); pqAbrir(a.pesquisa||NUC.q); return; }
+  if(a.tipo==="rota_dia"){ const hoje=pqIso(new Date()), d=(DIAS||[]).find(z=>z.data===hoje); if(!d){ toast("Sem OTs de hoje."); return; }
+    const pts=[...d.ots].filter(o=>!realizada(o)).sort((p,q)=>String(p.campos["Hora início"]||"99").localeCompare(String(q.campos["Hora início"]||"99")))
+      .map(o=>{ const pc=plcCliente(o.campos); return pc.cli?`${pc.cli[0]},${pc.cli[1]}`:(o.campos["Morada Completa"]||o.campos.Morada||""); }).filter(Boolean).slice(0,10);
+    if(!pts.length){ toast("Não há moradas para a rota."); return; }
+    const dest=pts.pop(); window.open(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}${pts.length?"&waypoints="+encodeURIComponent(pts.join("|")):""}&travelmode=driving`,"_blank","noopener"); return; }
+  toast("Não consegui fazer essa ação.");
+}
+// ----------------------------------------------------------- controlos e ligação ao Núcleo
+function convCtl(){ const c=$("#nucCtl"); if(!c) return;
+  c.innerHTML=`<button type="button" data-cmaos="1" class="${CONV.maos?"on":""}">${CONV.maos?"● MÃOS LIVRES":"MÃOS LIVRES"}</button><button type="button" data-cvoz="1">VOZ ▸</button><button type="button" data-cnova="1">NOVA CONVERSA</button>`;
+  try{ localStorage.setItem("cr-nuc-maos",CONV.maos?"1":"0"); }catch(_){ } }
+nucPerguntar=function(q,porVoz){ return convPerguntar(q,porVoz); };
+nucOuvir=function(){ CONV.silencios=0; convOuvir(false); };
+{ const _abrir=nucAbrir;
+  nucAbrir=function(){ _abrir.apply(this,arguments); if(!NUC.el) return;
+    NUC.el.classList.add("conv");
+    if(!$("#nucConv")){ const cv=document.createElement("div"); cv.className="nuc-conv"; cv.id="nucConv"; cv.setAttribute("aria-live","polite"); NUC.el.insertBefore(cv,$("#nucResp"));
+      const ct=document.createElement("div"); ct.className="nuc-ctl"; ct.id="nucCtl"; NUC.el.appendChild(ct);
+      $("#nucEsf").onclick=()=>nucOuvir();
+      NUC.el.addEventListener("click",e=>{
+        const s=e.target.closest("[data-csug]"); if(s){ convPerguntar(s.dataset.csug,false); return; }
+        const a=e.target.closest("[data-cac]"); if(a){ const [id,i]=a.dataset.cac.split("|"); const m=CONV.msgs.find(x=>String(x.id)===id); if(m&&m.acoes[+i]) convAcao(m.acoes[+i]); return; }
+        const f=e.target.closest("[data-cfundo]"); if(f){ const m=CONV.msgs.find(x=>String(x.id)===f.dataset.cfundo); convIA(m?.pergunta||CONV.ultimaPerg,false,true); return; }
+        if(e.target.closest("[data-cmaos]")){ CONV.maos=!CONV.maos; convCtl(); if(CONV.maos){ convSom("abrir"); convOuvir(true); } else { try{ NUC.voz&&NUC.voz.stop(); }catch(_){ } } return; }
+        if(e.target.closest("[data-cvoz]")){ const L=convVozes(); if(!L.length){ toast("Este telemóvel não tem vozes em português instaladas."); return; }
+          const i=(L.findIndex(v=>v.name===convVoz()?.name)+1)%L.length; CONV.voz=L[i].name; try{ localStorage.setItem("cr-nuc-voz",CONV.voz); }catch(_){ }
+          NUC.falar=true; toast("Voz: "+L[i].name); convFalar("Ao teu dispor, Carlos."); return; }
+        if(e.target.closest("[data-cnova]")){ CONV.msgs=[]; CONV.hist=[]; CONV.ultimoIA=0; convDesenhar(); nucFocar([]); const r=convResumo(); convPor({quem:"c",resumo:true,...r}); return; }
+      },true);
+    }
+    $("#nucResp").hidden=true; convCtl();
+    if(!CONV.msgs.length||CONV.abriuHoje!==pqIso(new Date())){ CONV.abriuHoje=pqIso(new Date()); const r=convResumo(); const m=convPor({quem:"c",resumo:true,...r}); convSom("abrir"); setTimeout(()=>convFalar(m.texto,()=>convDepois(false)),250); }
+    else { convDesenhar(); if(CONV.maos) setTimeout(()=>convOuvir(true),500); }
   }; }
-document.addEventListener("click",e=>{ if(e.target.closest("[data-nclaude]")&&NUC.q) iaPerguntar(NUC.q,false); });
+{ const _f=nucFechar; nucFechar=function(){ convPararFala(); try{ NUC.voz&&NUC.voz.stop(); }catch(_){ } CONV.ouvindo=false; _f.apply(this,arguments); }; }
+try{ speechSynthesis.onvoiceschanged=()=>{}; speechSynthesis.getVoices(); }catch(_){ }
 // <<< MODULOS CACTUS (fim)
 $("#btnSair").onclick=async()=>{
   $("#menu3Pop").hidden=true;
