@@ -5202,6 +5202,672 @@ $("#login").onsubmit=async e=>{
   catch(err){ $("#lErro").textContent=/invalid/i.test(err.message)?"Email ou palavra-passe errados.":(err.message==="Failed to fetch"?"Sem ligação à internet.":err.message); }
   finally{ $("#lBtn").disabled=false; $("#lBtn").textContent="Entrar"; }
 };
+// >>> MODULOS CACTUS (inicio)
+// ====================================================================== 📴 MODO OFFLINE + SÓ TRAZ O QUE MUDOU (29/11/2026)
+// Antes: cada abertura descarregava da nuvem TODOS os dias (até 2000, com OTs, Feed, equipamentos) e guardava só em memória,
+// por isso era lenta com rede fraca e sem rede não havia dados.
+// Agora: os dias ficam guardados no telemóvel (IndexedDB "cr-offline"). Ao abrir mostra logo a cópia local e, por trás,
+// pergunta à nuvem só a lista leve (data + atualizado) e descarrega apenas os dias novos/alterados. Sem rede: usa a cópia.
+// Outros pedidos de leitura ao Supabase (PLCs marcados, pré-venda, km…) também ficam com cópia para quando não houver rede.
+// A sessão não fecha por falta de rede. Ao "Sair" a cópia local é apagada.
+const OFF={db:null, modo:"", ultSync:0, syncPag:0, syncEm:null, dados:null, falhou:false, erro:""};
+const OFF_TIMEOUT=9000;      // rede fraca: depois disto usa a cópia
+function offDB(){ if(OFF.db) return OFF.db;
+  OFF.db=new Promise((ok,ko)=>{ try{ const r=indexedDB.open("cr-offline",1);
+    r.onupgradeneeded=()=>{ const d=r.result; if(!d.objectStoreNames.contains("dias")) d.createObjectStore("dias",{keyPath:"data"}); if(!d.objectStoreNames.contains("get")) d.createObjectStore("get"); if(!d.objectStoreNames.contains("meta")) d.createObjectStore("meta"); };
+    r.onsuccess=()=>ok(r.result); r.onerror=()=>ko(r.error); }catch(e){ ko(e); } });
+  return OFF.db; }
+async function offTx(loja,modo,fn){ const d=await offDB(); return new Promise((ok,ko)=>{ const t=d.transaction(loja,modo), s=t.objectStore(loja); let res; try{ res=fn(s); }catch(e){ ko(e); return; }
+  t.oncomplete=()=>ok(res&&res.result!==undefined?res.result:res); t.onerror=()=>ko(t.error); t.onabort=()=>ko(t.error); }); }
+const offTodos=()=>offTx("dias","readonly",s=>s.getAll());
+const offMeta=(k,v)=>v===undefined?offTx("meta","readonly",s=>s.get(k)):offTx("meta","readwrite",s=>s.put(v,k));
+// fetch com tempo máximo (5G fraco fica "pendurado" em vez de falhar)
+const _fetchOrig=window.fetch.bind(window);
+function offFetch(url,opc,ms){ const c=new AbortController(), t=setTimeout(()=>c.abort(),ms||OFF_TIMEOUT);
+  return _fetchOrig(url,{...(opc||{}),signal:c.signal}).finally(()=>clearTimeout(t)); }
+const offEhDias=u=>typeof u==="string"&&u.startsWith(SUPA_URL+"/rest/v1/dias?")&&/select=data,pacote,atualizado/.test(u);
+const offEhGet=(u,o)=>typeof u==="string"&&u.startsWith(SUPA_URL+"/rest/v1/")&&!((o&&o.method)&&o.method.toUpperCase()!=="GET");
+const offResp=(obj,origem)=>new Response(JSON.stringify(obj),{status:200,headers:{"Content-Type":"application/json","X-CR-Origem":origem}});
+// sincronização incremental da tabela dias
+async function offSincronizar(headers){
+  const leve=await offFetch(`${SUPA_URL}/rest/v1/dias?select=data,atualizado&order=data.desc&limit=5000`,{headers});
+  if(leve.status===401) throw Object.assign(new Error("A sessão terminou. Entre de novo."),{auth:true});
+  const lista=await leve.json(); if(!leve.ok) throw new Error(lista.message||("erro "+leve.status));
+  const local=new Map((await offTodos()).map(x=>[x.data,x]));
+  const novos=lista.filter(x=>!local.has(x.data)||local.get(x.data).atualizado!==x.atualizado).map(x=>x.data);
+  const naNuvem=new Set(lista.map(x=>x.data)), apagar=[...local.keys()].filter(k=>!naNuvem.has(k));
+  const linhas=[];
+  for(let i=0;i<novos.length;i+=25){
+    const lote=novos.slice(i,i+25).map(d=>`"${d}"`).join(",");
+    const r=await offFetch(`${SUPA_URL}/rest/v1/dias?select=data,pacote,atualizado&data=in.(${encodeURIComponent(lote)})`,{headers},OFF_TIMEOUT*3);
+    const j=await r.json(); if(!r.ok) throw new Error(j.message||("erro "+r.status)); linhas.push(...j);
+  }
+  if(linhas.length||apagar.length) await offTx("dias","readwrite",s=>{ linhas.forEach(x=>s.put(x)); apagar.forEach(k=>s.delete(k)); });
+  OFF.ultSync=Date.now(); await offMeta("ultSync",OFF.ultSync); OFF.falhou=false; OFF.erro="";
+  return {mudou:linhas.length+apagar.length, novos:linhas.length, apagados:apagar.length};
+}
+const offOrdenar=a=>a.sort((x,y)=>String(y.data).localeCompare(String(x.data)));
+// troca do fetch: a tabela dias passa a vir da cópia local + incremental; os outros GET do Supabase têm cópia de recurso
+window.fetch=async function(url,opc){
+  const u=typeof url==="string"?url:(url&&url.url)||"";
+  if(offEhDias(u)){
+    const headers=(opc&&opc.headers)||{};
+    let local=[]; try{ local=await offTodos(); }catch(_){ }
+    if(local.length){
+      // abre logo com a cópia; sincroniza por trás e, se mudou alguma coisa, volta a desenhar
+      if(!OFF.syncEm&&Date.now()-OFF.syncPag>20000){ OFF.syncPag=Date.now();
+        OFF.syncEm=offSincronizar(headers).then(r=>{ OFF.modo="rede"; offEtiqueta(); if(r.mudou){ setTimeout(()=>{ try{ carregar(true); }catch(_){ } },50); } })
+          .catch(e=>{ OFF.falhou=true; OFF.erro=e.message||String(e); OFF.modo="cache"; offEtiqueta();
+            if(e.auth){ try{ gravarSessao(null); sessao(false); }catch(_){ } } })
+          .finally(()=>{ OFF.syncEm=null; });
+      }
+      OFF.modo=OFF.falhou?"cache":(OFF.modo||"cache"); return offResp(offOrdenar(local),"local");
+    }
+    // primeira vez neste aparelho: descarrega tudo (por lotes) e guarda
+    try{ await offSincronizar(headers); OFF.modo="rede"; return offResp(offOrdenar(await offTodos()),"rede"); }
+    catch(e){ if(e.auth) return new Response(JSON.stringify({message:e.message}),{status:401,headers:{"Content-Type":"application/json"}}); throw e; }
+  }
+  if(offEhGet(u,opc)){
+    try{ const r=await offFetch(url,opc);
+      if(r.ok){ try{ const t=await r.clone().text(); if(t.length<4e6) offTx("get","readwrite",s=>s.put({t,em:Date.now()},u)).catch(()=>{}); }catch(_){ } }
+      return r; }
+    catch(e){ let c=null; try{ c=await offTx("get","readonly",s=>s.get(u)); }catch(_){ }
+      if(c){ OFF.modo="cache"; OFF.falhou=true; offEtiqueta(); return new Response(c.t,{status:200,headers:{"Content-Type":"application/json","X-CR-Origem":"local"}}); }
+      throw e; }
+  }
+  return _fetchOrig(url,opc);
+};
+// sessão: sem rede (ou rede fraca) NÃO fecha a sessão; só fecha se o Supabase disser que o refresh é inválido
+token=async function(){
+  if(!SESSAO) return null;
+  if(SESSAO.expires_at*1000-Date.now()<90000){
+    try{ gravarSessao(await auth("refresh_token",{refresh_token:SESSAO.refresh_token})); }
+    catch(e){ const rede=e instanceof TypeError||e.name==="AbortError"||navigator.onLine===false||/fetch|network|rede/i.test(e.message||"");
+      if(!rede){ gravarSessao(null); sessao(false); return null; }
+      OFF.modo="cache"; OFF.falhou=true; return SESSAO.access_token; }   // usa a cópia local até a rede voltar
+  }
+  return SESSAO.access_token;
+};
+{ const _auth=auth; auth=async function(t,c){ const ctl=new AbortController(), tm=setTimeout(()=>ctl.abort(),OFF_TIMEOUT);
+    try{ const r=await _fetchOrig(`${SUPA_URL}/auth/v1/token?grant_type=${t}`,{method:"POST",headers:{apikey:SUPA_KEY,"Content-Type":"application/json"},body:JSON.stringify(c),signal:ctl.signal});
+      const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error_description||j.msg||j.message||("erro "+r.status));
+      return {access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600),email:j.user?.email}; }
+    finally{ clearTimeout(tm); } }; }
+// etiqueta no topo: "📴 sem rede · dados de 29/11 08:10"
+function offEtiqueta(){
+  const el=$("#sinc"); if(!el) return; let b=$("#offEtq");
+  if(!b){ b=document.createElement("button"); b.type="button"; b.id="offEtq"; b.className="off-etq"; document.body.appendChild(b); b.onclick=()=>{ OFF.syncPag=0; OFF.falhou=false; toast("A tentar atualizar…"); carregar(); }; }
+  const sem=OFF.modo==="cache"&&(OFF.falhou||navigator.onLine===false);
+  b.hidden=!sem; if(sem){ const q=OFF.ultSync?new Date(OFF.ultSync).toLocaleString("pt-PT",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"";
+    b.textContent="📴 sem rede"+(q?" · dados de "+q:""); b.title="A mostrar a cópia guardada no telemóvel. Toque para tentar atualizar."; }
+}
+(()=>{ const st=document.createElement("style"); st.textContent=`.off-etq{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 62px);z-index:21;font-size:12.5px;font-weight:700;padding:5px 12px;border-radius:999px;background:#fff3cd;color:#7a5600;border:1px solid #e0b84a;cursor:pointer;white-space:nowrap;box-shadow:0 4px 12px #0002}`; document.head.appendChild(st); })();
+{ const _c=carregar; carregar=async function(){ const r=await _c.apply(this,arguments); try{ offEtiqueta(); }catch(_){ } return r; }; }
+offMeta("ultSync").then(v=>{ if(v) OFF.ultSync=+v; }).catch(()=>{});
+window.addEventListener("online",()=>{ OFF.falhou=false; OFF.syncPag=0; offEtiqueta(); setTimeout(()=>{ try{ if(SESSAO) carregar(true); }catch(_){ } },800); });
+window.addEventListener("offline",()=>{ OFF.modo="cache"; OFF.falhou=true; offEtiqueta(); });
+// Sair: apaga a cópia local (dados de clientes não ficam no aparelho)
+(()=>{ const b=$("#btnSair"); if(b) b.addEventListener("click",()=>{ try{ OFF.db=null; indexedDB.deleteDatabase("cr-offline"); }catch(_){ } },true); })();
+// ====================================================================== 🌵 PERGUNTE AO CACTUS — pesquisa inteligente (28/11/2026)
+// Uma caixa só: escreve-se (ou dita-se) de qualquer forma e procura em TUDO o que a Consulta já tem:
+// OTs (nº, cliente, contactos, morada, CP, conta de serviço, Access ID, nº de série, PD/TAP, Feed), PLCs (das OTs,
+// marcados à mão, lista do Feed, tabela do Território) e datas. Sem IA, sem custos, funciona sem rede.
+// Exemplos: "onde fica o PLC 03071", "071", "célula 3 plc 71", "yfl03 71", "jose cost", "912 345 678", "rua da igreja lixa", "ontem".
+const PQ={q:"", rec:[], cache:{sig:"",ots:[],plcs:null}, voz:null};
+try{ PQ.rec=JSON.parse(localStorage.getItem("cr-pq-rec")||"[]").slice(0,8); }catch(_){ }
+const PQ_STOP=new Set(("onde fica ficam e o a os as do da dos das de me diz diga dizer por favor robo cactus qual quais quem mostra mostrar mostre "+
+  "procura procurar procure pesquisa pesquisar encontra encontrar encontre ver veja quero queria sobre um uma uns umas no na nos nas em com que "+
+  "esta estao ficar localizacao localizar ja informacao informacoes dados tem tenho ai oh ola la isso aquele aquela favor pf pfv sff qd quando "+
+  "numero n nr num nº ate para pra pro ao aos ots ot servicos servico trabalhos trabalho ordens serie codigo postal conta access id equipamento").split(" "));
+const PQ_MORADA=new Set(["rua","r","avenida","av","travessa","tv","largo","lugar","lg","praca","estrada","caminho","beco","urbanizacao","urb","bairro","rotunda"]);
+const PQ_MES={janeiro:1,fevereiro:2,marco:3,abril:4,maio:5,junho:6,julho:7,agosto:8,setembro:9,outubro:10,novembro:11,dezembro:12,
+  jan:1,fev:2,mar:3,abr:4,mai:5,jun:6,jul:7,ago:8,set:9,out:10,nov:11,dez:12};
+const pqDig=s=>String(s??"").replace(/\D/g,"");
+const pqIso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+// PLC "PLC-YFL03-071" → {k:"PLC-YFL03-071", seg:["YFL03","071"], cel:3, fim:71, comp:"YFL3-71"}
+function pqPlc(n){
+  const k=String(n||"").trim().toUpperCase().replace(/\s+/g,"");
+  const seg=k.replace(/^PLC[-_ ]?/,"").split(/[-_/.]+/).filter(Boolean);
+  const num=s=>{ const m=String(s).match(/(\d+)$/); return m?+m[1]:null; };
+  const comp=seg.map(s=>s.replace(/(\D*)0*(\d+)$/,(_,a,b)=>a+b)).join("-");
+  return {k, seg, cel:seg.length>1?num(seg[seg.length-2]):null, fim:seg.length?num(seg[seg.length-1]):null, comp};
+}
+// distância de edição (máx. 2) para tolerar erros de escrita: "jose" ~ "jsoe", "costa" ~ "cotsa"
+function pqLev(a,b,max){
+  if(Math.abs(a.length-b.length)>max) return max+1;
+  let pp=null, p=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){ const c=[i]; let mn=i;
+    for(let j=1;j<=b.length;j++){ c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));
+      if(pp&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1]) c[j]=Math.min(c[j],pp[j-2]+1);   // letras trocadas
+      mn=Math.min(mn,c[j]); }
+    if(mn>max) return max+1; pp=p; p=c; }
+  return p[b.length];
+}
+// --------------------------------------------------------------- 1) perceber a pergunta
+function pqInterpretar(txt){
+  let s=" "+norm(txt).replace(/[“”"'`´?!;]/g," ").replace(/\s+/g," ")+" ";
+  const I={celula:null, plc:null, ot:null, tel:null, cp:null, de:null, ate:null, diaTxt:"", txt:[], fraco:[], nums:[], chips:[]};
+  const tira=re=>{ const m=s.match(re); if(m) s=s.replace(m[0]," "); return m; };
+  let m;
+  // telefone: 9 dígitos (com ou sem +351 e espaços)
+  if((m=tira(/(?:\+|00)?(?:351[\s.-]*)?\b([29]\d{2})[\s.-]*(\d{3})[\s.-]*(\d{3})\b/))){ I.tel=m[1]+m[2]+m[3]; I.chips.push("Contacto "+I.tel.replace(/(\d{3})(\d{3})(\d{3})/,"$1 $2 $3")); }
+  // código postal
+  if((m=tira(/\b(\d{4})\s*-\s*(\d{3})\b/))){ I.cp=m[1]+"-"+m[2]; I.chips.push("Código postal "+I.cp); }
+  // célula
+  if((m=tira(/\b(?:celula|cel|cell|celul)\s*(?:n\.?\s*|no\s*|nº\s*)?(\d{1,3})\b/))){ I.celula=+m[1]; I.chips.push("Célula "+I.celula); }
+  // PLC (com a palavra) ou referência solta tipo "plc-yfl03-071" / "yfl03-071" / "yfl03 71"
+  if((m=tira(/\bplc\s*[-:#]?\s*((?:[a-z]{1,4}\d{0,3}[\s-]+)?\d{1,6}|[a-z]{2,4}\d{1,3}(?:[\s-]+\d{1,4})?)\b/))){ I.plc=m[1].replace(/\s+/g,"-"); }
+  else if((m=tira(/\b([a-z]{2,4}\d{1,3})(?:[\s-]+(\d{1,4}))?\b(?=.*$)/))&&/\d/.test(m[1])&&!/^(ot|n|nr|cp|ua|pa|pd)\d/.test(m[1])){ I.plc=m[1]+(m[2]?"-"+m[2]:""); }
+  if(I.plc) I.chips.push(/^\d{1,3}$/.test(I.plc)?`PLC termina em ${I.plc.padStart(3,"0")}`:"PLC "+I.plc.toUpperCase());
+  // OT
+  if((m=tira(/\b(?:ot|ordem(?:\s+de\s+trabalho)?)\s*(?:n\.?\s*|nº\s*)?([a-z0-9-]{3,})\b/))){ I.ot=m[1]; I.chips.push("OT "+I.ot.toUpperCase()); }
+  // datas
+  const hoje=new Date(); hoje.setHours(12,0,0,0); const dia=n=>{ const d=new Date(hoje); d.setDate(d.getDate()+n); return pqIso(d); };
+  const per=(a,b,t)=>{ I.de=a; I.ate=b; I.diaTxt=t; I.chips.push(t); };
+  if(tira(/\banteontem\b/)) per(dia(-2),dia(-2),"Anteontem");
+  else if(tira(/\bontem\b/)) per(dia(-1),dia(-1),"Ontem");
+  else if(tira(/\bhoje\b/)) per(dia(0),dia(0),"Hoje");
+  else if(tira(/\bamanha\b/)) per(dia(1),dia(1),"Amanhã");
+  else if(tira(/\bsemana\s+passada\b/)){ const w=(hoje.getDay()+6)%7; per(dia(-w-7),dia(-w-1),"Semana passada"); }
+  else if(tira(/\b(?:esta|nesta)\s+semana\b/)){ const w=(hoje.getDay()+6)%7; per(dia(-w),dia(6-w),"Esta semana"); }
+  else if((m=tira(/\b(\d{1,2})\s*[/.]\s*(\d{1,2})(?:\s*[/.]\s*(\d{2,4}))?\b/))&&+m[2]>=1&&+m[2]<=12){
+    let a=m[3]?(+m[3]<100?2000+ +m[3]:+m[3]):hoje.getFullYear(); const d=new Date(a,+m[2]-1,+m[1],12); if(!m[3]&&d>hoje) d.setFullYear(a-1);
+    per(pqIso(d),pqIso(d),`Dia ${+m[1]}/${+m[2]}`); }
+  else if((m=tira(new RegExp(`\\bdia\\s+(\\d{1,2})(?:\\s+de\\s+(${Object.keys(PQ_MES).join("|")}))?\\b`)))){
+    let mes=m[2]?PQ_MES[m[2]]-1:hoje.getMonth(), d=new Date(hoje.getFullYear(),mes,+m[1],12); if(d>hoje) d.setFullYear(d.getFullYear()-1);
+    if(!m[2]&&+m[1]>hoje.getDate()) d.setMonth(d.getMonth()-1);
+    per(pqIso(d),pqIso(d),`Dia ${+m[1]}${m[2]?" de "+m[2]:""}`); }
+  else if((m=tira(new RegExp(`\\b(?:em|de|no mes de|mes de)?\\s*(${Object.keys(PQ_MES).filter(k=>k.length>3).join("|")})\\b`)))){
+    const mes=PQ_MES[m[1]]-1; let a=hoje.getFullYear(); if(mes>hoje.getMonth()) a--;
+    per(pqIso(new Date(a,mes,1,12)),pqIso(new Date(a,mes+1,0,12)),m[1][0].toUpperCase()+m[1].slice(1)); }
+  // resto: palavras e números
+  for(let t of s.split(/[\s,]+/)){ t=t.replace(/^[-.:#/]+|[-.:#/]+$/g,""); if(!t||PQ_STOP.has(t)) continue;
+    if(/^cliente?s?$|^morada$|^contacto$|^telefone$|^telemovel$/.test(t)) continue;
+    if(PQ_MORADA.has(t)){ I.fraco.push(t); continue; }
+    if(/^\d+$/.test(t)) I.nums.push(t); else if(t.length>=2) I.txt.push(t); }
+  // "célula 3 71" → o número solto vale como fim do PLC
+  if(I.celula!=null&&!I.plc&&I.nums.length===1&&!I.txt.length){ I.plc=I.nums.shift(); I.chips.push(`PLC termina em ${I.plc.padStart(3,"0")}`); }
+  // "03071" (5 dígitos sem a palavra PLC) → também pode ser célula 03 + PLC 071
+  if(I.nums.length) I.chips.push(...I.nums.map(n=>"Nº "+n));
+  if(I.txt.length) I.chips.push(...I.txt.map(t=>"“"+t+"”"));
+  return I;
+}
+// --------------------------------------------------------------- 2) índice (refeito só quando os dados mudam)
+function pqIndice(){
+  const sig=(DIAS||[]).length+"|"+(DIAS||[]).reduce((n,d)=>n+(d.ots||[]).length,0)+"|"+((DIAS||[])[0]?.data||"")+"|"+(PLCM?.lista?.length||0);
+  if(PQ.cache.sig===sig) return PQ.cache;
+  const ots=[];
+  for(const d of DIAS||[]) for(const o of d.ots||[]){ const c=o.campos||{};
+    const eq=[...(o.equip||[]),...(o.naoser||[])].map(e=>Object.values(e||{}).join(" ")).join(" | ");
+    const tels=["Contacto de cliente","Contacto acompanhamento","Contactos alternativos"].flatMap(k=>String(c[k]||"").match(/(?:\+?351)?\s*[29](?:[\s.-]?\d){8}/g)||[]).map(x=>pqDig(x).slice(-9));
+    const mor=[c["Morada Completa"],c.Morada].filter(Boolean).join(" | ");
+    const outros=Object.entries(c).filter(([k])=>!k.startsWith("_")&&!PROTEGIDOS.has(k)).map(([,v])=>v).join(" | ");
+    ots.push({d,o,c,data:d.data, ot:norm(c["Nº OT"]), otD:pqDig(c["Nº OT"]), nome:norm(c["Nome de cliente"]), nomeW:norm(c["Nome de cliente"]).split(/[^a-z0-9]+/).filter(Boolean),
+      mor:norm(mor), morW:norm(mor).split(/[^a-z0-9]+/).filter(Boolean), cp:(mor.match(/\b\d{4}-\d{3}\b/)||[""])[0], tels,
+      plc:c.PLC?pqPlc(c.PLC):null, cel:pqDig(c["Célula"])?+pqDig(c["Célula"]):null, celTxt:norm(c["Célula"]),
+      conta:norm(c["Conta de serviço"]), acc:norm(c["Access ID"]), eq:norm(eq), feed:norm((o.feed||[]).map(f=>f&&f.Texto).join(" | ")),
+      outros:norm(outros), porta:pqDig(c["N.º porta PLC"])});
+  }
+  PQ.cache={sig, ots, plcs:null};
+  return PQ.cache;
+}
+function pqPlcs(){
+  const C=pqIndice(); if(C.plcs) return C.plcs;
+  const m=new Map(), put=(n,lat,lng,fonte,extra)=>{ const p=pqPlc(n); if(!p.k) return null; let e=m.get(p.k);
+    if(!e){ e={...p, nome:String(n).trim().toUpperCase(), lat:null, lng:null, fonte:"", ots:[], cels:new Set(), nota:""}; m.set(p.k,e); }
+    if(lat!=null&&lng!=null&&isFinite(lat)&&isFinite(lng)&&(fonte==="manual"||e.lat==null)){ e.lat=+lat; e.lng=+lng; e.fonte=fonte; }
+    if(extra) Object.assign(e,extra); return e; };
+  try{ for(const x of (typeof trPlcs==="function"?trPlcs():[])) put(x.plc,x.lat,x.lng,x.fonte==="feed"||x.feed?"feed":x.fonte==="manual"?"manual":"ot"); }catch(_){ }
+  for(const x of PLCM?.lista||[]) put(x.plc,x.lat,x.lng,"manual",{nota:x.nota||"", manualEm:x.atualizado_em||""});
+  for(const r of C.ots){ if(!r.plc) continue; const pc=plcCliente(r.c).plc; const e=put(r.c.PLC,pc&&pc[0],pc&&pc[1],r.o.plcManual?"manual":"ot");
+    if(e){ e.ots.push(r); if(r.cel!=null) e.cels.add(r.cel); } }
+  for(const e of m.values()) e.ots.sort((a,b)=>b.data.localeCompare(a.data));
+  C.plcs=[...m.values()]; return C.plcs;
+}
+// --------------------------------------------------------------- 3) pontuação
+// fragmento de PLC escrito pelo utilizador ("71", "071", "yfl03-71", "plc-yfl03-071") contra um PLC → 0..100
+function pqPlcNota(p,frag){
+  if(!frag) return 0; const F=String(frag).toUpperCase().replace(/\s+/g,"-").replace(/^PLC-?/,"");
+  if(/^\d+$/.test(F)){ const n=+F;
+    if(p.fim===n) return F.length>=3||p.seg[p.seg.length-1]===F?95:88;
+    if(F.length>=4){ // "03071" = célula 03 + 071, "3071"
+      for(let i=1;i<F.length;i++){ const a=+F.slice(0,i), b=+F.slice(i); if(p.cel===a&&p.fim===b) return 97; } }
+    const ult=p.seg[p.seg.length-1]||""; if(ult.endsWith(F)) return 60;
+    if(p.k.replace(/\D/g,"").endsWith(F)) return 55;
+    if(p.k.includes(F)) return 25; return 0; }
+  const f=pqPlc(F);
+  if(p.k===F||p.k==="PLC-"+F) return 100;
+  if(f.comp&&p.comp===f.comp) return 98;
+  if(f.comp&&p.comp.endsWith(f.comp)) return 85;
+  if(f.seg.length===1&&p.seg.some(s=>s.replace(/(\D*)0*(\d+)$/,"$1$2")===f.comp)) return 70;   // "yfl03" → todos os PLC da YFL03
+  if(p.k.includes(F)) return 50; return 0;
+}
+function pqTexto(t,r){ // uma palavra contra uma OT → {s, onde}
+  let b={s:0,onde:""}; const v=(s,o)=>{ if(s>b.s) b={s,onde:o}; };
+  if(r.nomeW.some(w=>w===t)) v(10,"cliente"); else if(r.nomeW.some(w=>w.startsWith(t))) v(8,"cliente"); else if(r.nome.includes(t)) v(6,"cliente");
+  if(r.morW.some(w=>w===t)) v(7,"morada"); else if(r.morW.some(w=>w.startsWith(t))) v(6,"morada"); else if(r.mor.includes(t)) v(4,"morada");
+  if(t.length>=3&&r.ot.includes(t)) v(9,"OT");
+  if(t.length>=3&&(r.conta.includes(t)||r.acc.includes(t))) v(8,"conta / Access ID");
+  if(t.length>=4&&r.eq.includes(t)) v(7,"equipamento");
+  if(r.plc&&t.length>=3&&r.plc.k.toLowerCase().includes(t)) v(7,"PLC");
+  if(!b.s&&t.length>=4){ const mx=t.length>=7?2:1;
+    if(r.nomeW.some(w=>w.length>=3&&pqLev(t,w.slice(0,Math.max(t.length,w.length)),mx)<=mx)) v(5,"cliente (parecido)");
+    else if(r.morW.some(w=>w.length>=4&&pqLev(t,w,mx)<=mx)) v(4,"morada (parecida)"); }
+  if(!b.s&&t.length>=3&&r.outros.includes(t)) v(3,"outros campos");
+  if(!b.s&&t.length>=4&&r.feed.includes(t)) v(2,"Feed");
+  return b;
+}
+function pqNumero(n,r){
+  let b={s:0,onde:""}; const v=(s,o)=>{ if(s>b.s) b={s,onde:o}; }, L=n.length;
+  if(L>=3&&r.otD&&(r.otD===n||r.ot===n)) v(14,"OT"); else if(L>=3&&r.otD.includes(n)) v(L>=5?10:6,"OT");
+  if(L>=3&&r.tels.some(t=>t===n)) v(14,"contacto"); else if(L>=3&&r.tels.some(t=>t.endsWith(n))) v(L>=4?10:7,"contacto"); else if(L>=4&&r.tels.some(t=>t.includes(n))) v(5,"contacto");
+  if(r.plc){ const pn=pqPlcNota(r.plc,n); if(pn>=85) v(9,"PLC"); else if(pn>=55) v(5,"PLC"); }
+  if(L===4&&r.cp.startsWith(n)) v(7,"código postal");
+  if(L>=3&&(r.conta.includes(n)||r.acc.includes(n))) v(L>=5?10:6,"conta / Access ID");
+  if(L>=4&&r.eq.includes(n)) v(L>=6?10:5,"nº de série");
+  if(L<=3&&r.morW.includes(n)) v(3,"nº da porta (morada)");
+  if(!b.s&&L>=3&&r.outros.includes(n)) v(2,"outros campos");
+  if(!b.s&&L>=5&&r.feed.includes(n)) v(2,"Feed");
+  return b;
+}
+function pqProcurar(txt){
+  const I=pqInterpretar(txt), C=pqIndice(), R={I, plcs:[], ots:[]};
+  const temAlgo=I.celula!=null||I.plc||I.ot||I.tel||I.cp||I.de||I.txt.length||I.nums.length||I.fraco.length;
+  if(!temAlgo) return R;
+  // PLCs: só quando a pergunta fala de PLC/célula, ou é só um número curto, ou uma referência
+  const soNum=!I.txt.length&&!I.tel&&!I.ot&&!I.cp&&I.nums.length===1&&I.nums[0].length<=5;
+  if(I.plc||I.celula!=null||soNum){
+    const frag=I.plc||(soNum?I.nums[0]:null);
+    for(const p of pqPlcs()){
+      let s=frag?pqPlcNota(p,frag):60;
+      if(!s) continue;
+      if(I.celula!=null){ if(p.cel===I.celula||p.cels.has(I.celula)) s+=10; else if(frag) s-=40; else continue; }
+      if(s<=0) continue;
+      if(I.txt.length){ const ok=I.txt.every(t=>p.ots.some(r=>pqTexto(t,r).s>=4)); if(ok) s+=5; else s-=30; }
+      if(s>=25) R.plcs.push({p,s});
+    }
+    R.plcs.sort((a,b)=>b.s-a.s||((b.p.ots[0]?.data||"").localeCompare(a.p.ots[0]?.data||""))||a.p.k.localeCompare(b.p.k));
+    if(R.plcs.length&&R.plcs[0].s>=85) R.plcs=R.plcs.filter(x=>x.s>=Math.min(60,R.plcs[0].s-25));
+    R.plcs=R.plcs.slice(0,12);
+  }
+  // OTs
+  for(const r of C.ots){
+    if(I.de&&(r.data<I.de||r.data>I.ate)) continue;
+    let s=I.de?1:0; const onde=new Set(); let falha=false;
+    if(I.tel){ if(r.tels.includes(I.tel)){ s+=20; onde.add("contacto"); } else if(r.outros.replace(/\D/g,"").includes(I.tel)){ s+=12; onde.add("contacto"); } else falha=true; }
+    if(!falha&&I.cp){ if(r.cp===I.cp||r.mor.includes(I.cp)){ s+=10; onde.add("código postal"); } else falha=true; }
+    if(!falha&&I.ot){ const od=pqDig(I.ot); if(r.ot===I.ot||(od.length>=3&&r.otD===od)){ s+=20; onde.add("OT"); } else if(r.ot.includes(I.ot)||(od.length>=3&&r.otD.includes(od))){ s+=12; onde.add("OT"); } else falha=true; }
+    if(!falha&&(I.plc||I.celula!=null)){ let ps=0;
+      if(I.plc&&r.plc) ps=pqPlcNota(r.plc,I.plc);
+      if(I.celula!=null){ const cok=r.cel===I.celula||(r.plc&&r.plc.cel===I.celula); if(cok) ps=I.plc?(ps?ps+10:0):70; else ps=I.plc&&ps>=85&&r.cel==null&&r.plc?.cel==null?ps-20:0; }
+      if(ps>=55){ s+=ps/6; onde.add("PLC"); } else falha=true; }
+    if(falha) continue;
+    for(const t of I.txt){ const x=pqTexto(t,r); if(!x.s){ falha=true; break; } s+=x.s; onde.add(x.onde); }
+    if(falha) continue;
+    for(const n of I.nums){ const x=pqNumero(n,r); if(!x.s){ falha=true; break; } s+=x.s; onde.add(x.onde); }
+    if(falha) continue;
+    for(const t of I.fraco) if(r.morW.includes(t)) s+=1;
+    if(s<=0) continue;
+    const od=[...onde].filter(Boolean); R.ots.push({r,s,onde:od.filter(x=>!(/\(parecid[oa]\)/.test(x)&&od.includes(x.split(" (")[0])))});
+  }
+  R.ots.sort((a,b)=>b.s-a.s||b.r.data.localeCompare(a.r.data)||String(a.r.c["Hora início"]||"").localeCompare(String(b.r.c["Hora início"]||"")));
+  return R;
+}
+// --------------------------------------------------------------- 4) ecrã
+(()=>{ const st=document.createElement("style"); st.textContent=`
+.pq-fundo{position:fixed;inset:0;z-index:50;background:rgba(5,15,16,.45);display:flex;justify-content:center;align-items:flex-start;padding:max(10px,env(safe-area-inset-top,0px)) 10px 10px}
+.pq{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:18px;width:100%;max-width:640px;max-height:calc(100dvh - 20px);display:flex;flex-direction:column;overflow:hidden}
+.pq-cab{display:flex;gap:8px;align-items:center;padding:10px;border-bottom:1px solid var(--line);background:var(--surface)}
+.pq-cab input{flex:1;min-width:0;font:inherit;font-size:17px;padding:11px 14px;border-radius:999px;border:1.5px solid var(--accent);background:var(--surface-2);color:var(--fg)}
+.pq-bt{font:inherit;font-size:18px;width:44px;height:44px;flex:none;border-radius:50%;border:1px solid var(--line);background:var(--surface-2);color:var(--fg);cursor:pointer}
+.pq-bt.ouve{background:var(--bad,#c0392b);color:#fff;border-color:transparent;animation:pqPis 1s infinite}
+@keyframes pqPis{50%{opacity:.55}}
+.pq-corpo{overflow:auto;padding:10px 12px 16px;display:flex;flex-direction:column;gap:10px}
+.pq-ent{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--muted)}
+.pq-ent span{background:var(--accent-soft);color:var(--accent);font-weight:700;padding:3px 10px;border-radius:999px}
+.pq-tit{font-size:12.5px;font-weight:700;color:var(--muted);margin:6px 2px 0;text-transform:none}
+.pq-plc{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px}
+.pq-plc.top{border:2px solid var(--accent)}
+.pq-plc h4{margin:0;font-size:17px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.pq-plc h4 small{font-size:12px;font-weight:700;color:var(--ok,#2e7d32)}
+.pq-lin{font-size:13.5px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.pq-acs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.pq-acs a,.pq-acs button{font:inherit;font-size:14px;font-weight:700;text-align:center;text-decoration:none;padding:10px 8px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2);color:var(--fg);cursor:pointer}
+.pq-acs .p{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.pq-ots{margin-top:10px;border-top:1px solid var(--line)}
+.pq-ot{display:block;width:100%;text-align:left;font:inherit;background:transparent;border:0;border-bottom:1px solid var(--line);padding:9px 2px;color:var(--fg);cursor:pointer}
+.pq-ot:last-child{border-bottom:0}.pq-ot b{font-size:14.5px}.pq-ot small{display:block;font-size:12.5px;color:var(--muted);margin-top:2px}
+.pq-lista{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:0 12px}
+.pq-row{display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line)}.pq-row:last-child{border-bottom:0}
+.pq-row .pq-ot{flex:1;border:0;min-width:0}
+.pq-row a{flex:none;font-size:18px;text-decoration:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid var(--line);background:var(--surface-2)}
+.pq-onde{display:inline-block;font-size:11.5px;font-weight:700;color:var(--accent);margin-left:4px}
+.pq-ok{color:var(--ok,#2e7d32)}.pq-bad{color:var(--bad,#c0392b)}
+.pq-vazio{background:var(--surface);border:1px dashed var(--line);border-radius:14px;padding:14px;font-size:14px;color:var(--muted)}
+.pq-sug{display:flex;flex-wrap:wrap;gap:6px}
+.pq-sug button{font:inherit;font-size:13.5px;padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer}
+.pq-mais{font:inherit;font-size:13.5px;font-weight:700;padding:9px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--accent);cursor:pointer}
+#btnPq{font-size:19px}
+`; document.head.appendChild(st); })();
+const pqDH=d=>{ try{ return `${fSem(d).slice(0,3)}, ${fData(d)}`; }catch(_){ return d; } };
+const pqWaze=(la,ln)=>`https://waze.com/ul?ll=${la},${ln}&navigate=yes`;
+const pqGmaps=(la,ln)=>`https://www.google.com/maps/search/?api=1&query=${la},${ln}`;
+function pqLinhaOT(r,onde){ const c=r.c, ok=realizada(r.o);
+  return `<button type="button" class="pq-ot" data-pqd="${esc(r.data)}" data-pqo="${esc(r.o.id)}"><b>${esc(c["Nome de cliente"]||"(sem nome)")}</b>${(onde||[]).slice(0,2).map(x=>`<span class="pq-onde">· ${esc(x)}</span>`).join("")}
+    <small>${pqDH(r.data)}${c["Hora início"]?" · "+esc(c["Hora início"]):""} · OT <span class="mono">${esc(c["Nº OT"]||"—")}</span>${c["Tipo de OT"]?" · "+esc(c["Tipo de OT"]):""} · <span class="${ok?"pq-ok":"pq-bad"}">${esc(c.Estado||"—")}</span></small>
+    <small>${esc([c.PLC,c["N.º porta PLC"]?"porta "+c["N.º porta PLC"]:"",c["Morada Completa"]||c.Morada||""].filter(Boolean).join(" · "))}</small></button>`; }
+function pqCartaoPlc(x,topo,certo){ const p=x.p, tem=p.lat!=null;
+  const fonte={manual:"📡 marcado à mão",ot:"Field Service",feed:"lista do Feed (NOS)"}[p.fonte]||"";
+  const dist=tem&&AQUI?` · a ${axKm(axDist(AQUI,[p.lat,p.lng])*1.0)} de si`:"";
+  const cels=[...p.cels].sort((a,b)=>a-b);
+  const mor=p.ots.map(r=>r.c["Morada Completa"]||r.c.Morada||"").find(Boolean)||"";
+  const loc=(mor.match(/\d{4}-\d{3}\s+(.+)$/)||[])[1]||"";
+  return `<div class="pq-plc${topo?" top":""}"><h4><span>📡 ${esc(p.nome)}</span>${topo?`<small>${certo?"✓ encontrado":"mais provável"}</small>`:""}</h4>
+    <div class="pq-lin">${tem?`<span class="mono">${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</span> · ${esc(fonte)}${dist}`:`<b class="pq-bad">Sem coordenadas</b> — pode marcá-las no local`}</div>
+    ${cels.length||p.cel!=null?`<div class="pq-lin">Célula ${esc((cels.length?cels:[p.cel]).join(", "))}${loc?" · "+esc(loc):""}</div>`:loc?`<div class="pq-lin">${esc(loc)}</div>`:""}
+    ${p.nota?`<div class="pq-lin">📝 ${esc(p.nota)}</div>`:""}
+    <div class="pq-lin">${p.ots.length?`${p.ots.length} OT${p.ots.length===1?"":"s"} neste PLC · última ${pqDH(p.ots[0].data)}`:"Nenhuma OT recolhida neste PLC"}</div>
+    <div class="pq-acs">${tem?`<a class="p" href="${pqWaze(p.lat,p.lng)}" target="_blank" rel="noopener">🚗 Waze</a><a href="${pqGmaps(p.lat,p.lng)}" target="_blank" rel="noopener">🗺️ Google Maps</a>
+      <button type="button" data-pqterr="${p.lat},${p.lng}">🏘️ Território</button><button type="button" data-copiar="${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}">📋 Copiar</button>`
+      :`<button type="button" class="p" data-pqmarcar="${esc(p.nome)}">📡 Marcar PLC</button><button type="button" data-copiar="${esc(p.nome)}">📋 Copiar nome</button>`}</div>
+    ${p.ots.length&&topo?`<div class="pq-ots">${p.ots.slice(0,5).map(r=>pqLinhaOT(r)).join("")}${p.ots.length>5?`<div class="pq-lin" style="padding:6px 2px">+ ${p.ots.length-5} OTs mais antigas</div>`:""}</div>`:""}
+  </div>`; }
+function pqLinhaLista(x){ const c=x.r.c, pc=plcCliente(c), tel=x.r.tels[0], mor=c["Morada Completa"]||c.Morada||"";
+  const nav=pc.cli?pqWaze(pc.cli[0],pc.cli[1]):(mor?`https://waze.com/ul?q=${encodeURIComponent(mor)}&navigate=yes`:"");
+  return `<div class="pq-row">${pqLinhaOT(x.r,x.onde)}${tel?`<a href="tel:${tel}" aria-label="Ligar ao cliente">📞</a>`:""}${nav?`<a href="${nav}" target="_blank" rel="noopener" aria-label="Ir com o Waze">🚗</a>`:""}</div>`; }
+function pqDesenhar(){
+  const el=$("#pqCorpo"); if(!el) return; const q=PQ.q.trim();
+  if(q.length<2){
+    el.innerHTML=`<div class="pq-tit">Pergunte o que precisar, como lhe vier à cabeça</div>
+      <div class="pq-sug">${["onde fica o PLC 071","célula 3 plc 71","OTs de ontem","912 345 678","rua da igreja lixa","nº de série 4857"].map(s=>`<button type="button" data-pqs="${esc(s)}">${esc(s)}</button>`).join("")}</div>
+      ${PQ.rec.length?`<div class="pq-tit">Pesquisas recentes</div><div class="pq-sug">${PQ.rec.map(s=>`<button type="button" data-pqs="${esc(s)}">🕘 ${esc(s)}</button>`).join("")}</div>`:""}
+      <div class="pq-lin">Procura nas OTs (nº, cliente, contactos, morada, código postal, conta de serviço, Access ID, nº de série, Feed), nos PLCs (das OTs, marcados à mão e da lista do Feed) e por datas (hoje, ontem, dia 20, 20/11, outubro…).</div>`;
+    return; }
+  const R=pqProcurar(q), I=R.I, h=[];
+  h.push(`<div class="pq-ent">Entendi:${I.chips.length?I.chips.map(c=>`<span>${esc(c)}</span>`).join(""):`<span>“${esc(q)}”</span>`}</div>`);
+  if(R.plcs.length){
+    const top=R.plcs[0], claro=top.s>=85&&(R.plcs.length===1||R.plcs[1].s<top.s);
+    if(claro||R.plcs.length===1){ h.push(`<div class="pq-tit">PLC</div>`); h.push(pqCartaoPlc(top,true,claro));
+      if(R.plcs.length>1){ h.push(`<div class="pq-tit">Também parecidos</div>`); h.push(R.plcs.slice(1).map(x=>pqCartaoPlc(x,false)).join("")); } }
+    else { h.push(`<div class="pq-tit">Há ${R.plcs.length} PLCs com esse número — acrescente a célula para ir direto (ex.: célula 3 plc 71)</div>`);
+      h.push(R.plcs.map(x=>pqCartaoPlc(x,false)).join("")); }
+  }
+  const mostrar=R.plcs.length?R.ots.filter(x=>!(R.plcs[0].p.ots.includes(x.r))):R.ots;
+  if(mostrar.length){
+    const topS=mostrar[0].s, ex=mostrar.filter(x=>x.s>=topS*0.7), par=mostrar.filter(x=>x.s<topS*0.7);
+    h.push(`<div class="pq-tit">${R.plcs.length?"OTs relacionadas":"OTs"} (${mostrar.length})</div><div class="pq-lista">${ex.slice(0,PQ.lim||25).map(pqLinhaLista).join("")}</div>`);
+    if(ex.length>(PQ.lim||25)) h.push(`<button type="button" class="pq-mais" data-pqmais="1">Ver mais ${ex.length-(PQ.lim||25)}</button>`);
+    if(par.length) h.push(`<div class="pq-tit">Parecidos, se não for nenhum dos de cima</div><div class="pq-lista">${par.slice(0,10).map(pqLinhaLista).join("")}</div>`);
+  }
+  if(!R.plcs.length&&!mostrar.length){
+    h.push(`<div class="pq-vazio"><b>Não encontrei nada com isso.</b><br>Experimente só o fim do número (ex.: <i>071</i>), só um nome (<i>costa</i>) ou os últimos dígitos do contacto. ${DIAS.length?`Procurei em ${DIAS.reduce((n,d)=>n+(d.ots||[]).length,0)} OTs de ${DIAS.length} dias.`:"Ainda não há OTs carregadas nesta Consulta."}</div>`);
+    if(I.plc||I.celula!=null) h.push(`<div class="pq-acs"><button type="button" class="p" data-pqmarcar="">📡 Marcar um PLC novo</button></div>`);
+  }
+  el.innerHTML=h.join("");
+}
+function pqGuardarRec(){ const q=PQ.q.trim(); if(q.length<2) return; PQ.rec=[q,...PQ.rec.filter(x=>x.toLowerCase()!==q.toLowerCase())].slice(0,8);
+  try{ localStorage.setItem("cr-pq-rec",JSON.stringify(PQ.rec)); }catch(_){ } }
+function pqAbrir(q){
+  if(typeof PV_SO==="function"&&PV_SO()) return;
+  let el=$("#pq");
+  if(!el){ el=document.createElement("div"); el.id="pq"; el.className="pq-fundo"; document.body.appendChild(el);
+    el.innerHTML=`<div class="pq" role="dialog" aria-modal="true" aria-label="Pergunte ao Cactus">
+      <div class="pq-cab"><span style="font-size:22px" aria-hidden="true">🌵</span><input id="pqIn" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PLC, cliente, contacto, rua, OT…">
+      ${(window.SpeechRecognition||window.webkitSpeechRecognition)?`<button type="button" class="pq-bt" id="pqVoz" aria-label="Falar">🎤</button>`:""}<button type="button" class="pq-bt" id="pqX" aria-label="Fechar">✕</button></div>
+      <div class="pq-corpo" id="pqCorpo"></div></div>`;
+    el.addEventListener("click",e=>{ if(e.target===el) pqFechar(); });
+    let t=null; $("#pqIn").addEventListener("input",e=>{ PQ.q=e.target.value; PQ.lim=0; clearTimeout(t); t=setTimeout(pqDesenhar,120); });
+    $("#pqIn").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); pqGuardarRec(); pqDesenhar(); e.target.blur(); } if(e.key==="Escape") pqFechar(); });
+    $("#pqX").onclick=pqFechar; if($("#pqVoz")) $("#pqVoz").onclick=pqVoz;
+    el.addEventListener("click",e=>{
+      const s=e.target.closest("[data-pqs]"); if(s){ PQ.q=s.dataset.pqs; $("#pqIn").value=PQ.q; pqGuardarRec(); pqDesenhar(); return; }
+      const o=e.target.closest("[data-pqo]"); if(o){ pqGuardarRec(); pqFechar(); const ot=(DIAS.find(d=>d.data===o.dataset.pqd)?.ots||[]).find(x=>String(x.id)===o.dataset.pqo); if(ot) abrir(o.dataset.pqd,ot.id); return; }
+      const tr=e.target.closest("[data-pqterr]"); if(tr){ pqGuardarRec(); const [la,ln]=tr.dataset.pqterr.split(",").map(Number); pqFechar(); trIrPara(la,ln,18,{raio:true}); return; }
+      const mk=e.target.closest("[data-pqmarcar]"); if(mk){ pqFechar(); PLCM.aba="novo"; plcmAbrir(null); PLCM.aba="novo"; try{ plcmDesenhar(); const i=$("#plcmRef"); if(i&&mk.dataset.pqmarcar) i.value=mk.dataset.pqmarcar; }catch(_){ } return; }
+      const mm=e.target.closest("[data-pqmais]"); if(mm){ PQ.lim=(PQ.lim||25)+50; pqDesenhar(); return; }
+      const cp=e.target.closest("[data-copiar]"); if(cp&&!document.body.contains(cp.closest(".plcm"))){ e.stopPropagation(); try{ navigator.clipboard.writeText(cp.dataset.copiar).then(()=>toast("Copiado ✓")); }catch(_){ } }
+    });
+  }
+  el.hidden=false; document.body.style.overflow="hidden";
+  if(q!=null){ PQ.q=String(q); }
+  $("#pqIn").value=PQ.q; pqDesenhar(); setTimeout(()=>{ try{ $("#pqIn").focus(); }catch(_){ } },60);
+  try{ axLocalAuto(); }catch(_){ }
+}
+function pqFechar(){ const el=$("#pq"); if(el) el.hidden=true; document.body.style.overflow=""; try{ PQ.voz&&PQ.voz.stop(); }catch(_){ } }
+function pqVoz(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition, b=$("#pqVoz"); if(!SR) return;
+  if(PQ.voz){ try{ PQ.voz.stop(); }catch(_){ } return; }
+  const r=new SR(); r.lang="pt-PT"; r.interimResults=true; r.maxAlternatives=1; PQ.voz=r; b.classList.add("ouve");
+  r.onresult=e=>{ const t=[...e.results].map(x=>x[0].transcript).join(" "); PQ.q=t; $("#pqIn").value=t; pqDesenhar(); };
+  r.onerror=e=>{ if(e.error==="not-allowed") toast("Autorize o microfone para esta página (ou use o 🎤 do teclado)."); };
+  r.onend=()=>{ PQ.voz=null; b.classList.remove("ouve"); pqGuardarRec(); pqDesenhar(); };
+  try{ r.start(); }catch(_){ PQ.voz=null; b.classList.remove("ouve"); }
+}
+// botão 🌵 no topo (ao lado do ↻) e Enter na caixa de pesquisa das OTs abre o Cactus com o que lá está escrito
+(()=>{ const ref=$("#btnAtual"); if(ref&&!$("#btnPq")){ const b=document.createElement("button"); b.className="icon-btn"; b.id="btnPq"; b.type="button";
+    b.title="Pergunte ao Cactus — pesquisa em tudo"; b.setAttribute("aria-label","Pergunte ao Cactus"); b.textContent="🌵"; b.onclick=()=>pqAbrir(); ref.parentNode.insertBefore(b,ref); }
+  const q=$("#q"); if(q) q.addEventListener("keydown",e=>{ if(e.key==="Enter"&&q.value.trim().length>=2){ e.preventDefault(); pqAbrir(q.value.trim()); } });
+  const so=()=>{ const b=$("#btnPq"); if(b) b.hidden=typeof PV_SO==="function"&&PV_SO(); }; so(); setInterval(so,4000);
+})();
+// ====================================================================== 🌵 NÚCLEO CACTUS — o "robô" estilo Núcleo TAS (29/11/2026)
+// Ecrã escuro com a rede de nós feita com os dados reais (localidades → PLCs → clientes/OTs), saudação, esfera de microfone
+// e caixa de pergunta. A resposta vem da pesquisa inteligente (pqProcurar): o nó acende, a câmara vai até ele, aparece um
+// cartão com a resposta escrita (e falada, se a pergunta foi por voz) e os botões úteis. Tudo local: funciona sem rede.
+const NUC={el:null, cv:null, cx:null, nos:[], lig:[], hubs:[], est:[], cam:{x:0,y:0,z:1}, alvo:{x:0,y:0,z:1}, foco:new Set(), sel:null,
+  raf:0, t0:0, sig:"", voz:false, falar:true, estado:"EM ESPERA", arr:null, R:null, q:""};
+try{ NUC.falar=localStorage.getItem("cr-nuc-falar")!=="0"; }catch(_){ }
+const NUC_COR={plc:"#d9a441", ok:"#3fa07a", nao:"#c75050", prev:"#4f7fd1", hub:"#dfe7ec"};
+(()=>{ const st=document.createElement("style"); st.textContent=`
+.nuc{position:fixed;inset:0;z-index:55;background:#05090f;color:#e6f2f5;display:flex;flex-direction:column;overflow:hidden;font-family:inherit;touch-action:none}
+.nuc canvas{position:absolute;inset:0;width:100%;height:100%}
+.nuc-top{position:relative;display:flex;justify-content:space-between;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 0;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:1.5px;color:#5f8fa3;pointer-events:none}
+.nuc-top b{color:#7fe3ec;font-weight:700}.nuc-top button{pointer-events:auto;font:inherit;letter-spacing:inherit;color:#8fb3c2;background:none;border:0;padding:4px 0;cursor:pointer;text-align:left}
+.nuc-top .d{text-align:right}.nuc-top .d button{text-align:right}
+.nuc-ola{position:relative;text-align:center;margin-top:14px;pointer-events:none}
+.nuc-ola h2{margin:0;font-size:clamp(21px,5.6vw,30px);font-weight:600;color:#eef7fa;text-shadow:0 0 18px #7fe3ec55}
+.nuc-ola p{margin:6px 0 0;font:12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;color:#6f8f9c}
+.nuc-resp{position:absolute;left:12px;right:12px;bottom:calc(96px + env(safe-area-inset-bottom,0px));max-width:620px;margin:0 auto;background:rgba(14,32,44,.88);border:1px solid #2f6b78;border-radius:16px;padding:12px 14px;backdrop-filter:blur(6px);max-height:46vh;overflow:auto}
+.nuc-resp .k{font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;color:#7fe3ec;margin-bottom:4px;display:flex;justify-content:space-between}
+.nuc-resp .k button{font:inherit;color:#8fb3c2;background:none;border:0;cursor:pointer}
+.nuc-resp .t{font-size:15.5px;line-height:1.5;color:#e6f2f5}
+.nuc-bts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.nuc-bts a,.nuc-bts button{font:inherit;font-size:13.5px;font-weight:700;text-decoration:none;padding:8px 13px;border-radius:999px;border:1px solid #2f6b78;background:transparent;color:#cfe6ec;cursor:pointer}
+.nuc-bts .p{background:#1f7f8c;border-color:#1f7f8c;color:#fff}
+.nuc-op{display:block;width:100%;text-align:left;font:inherit;background:transparent;border:0;border-top:1px solid #23485366;color:#e6f2f5;padding:8px 0;cursor:pointer}
+.nuc-op small{display:block;color:#8fb3c2;font-size:12.5px}
+.nuc-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:12px;padding:10px 12px calc(12px + env(safe-area-inset-bottom,0px))}
+.nuc-esf{position:relative;width:76px;height:76px;flex:none;border-radius:50%;border:0;cursor:pointer;color:#fff;font-size:28px;
+  background:radial-gradient(circle at 35% 30%,#5fd9ec,#0e7f98 55%,#0a4f63);box-shadow:0 0 0 4px #39b9cf55,0 0 28px #39b9cf88}
+.nuc-esf::before{content:"";position:absolute;inset:-10px;border-radius:50%;border:1px dashed #39b9cf66;animation:nucGira 14s linear infinite}
+.nuc-esf.ouve{background:radial-gradient(circle at 35% 30%,#ff8a8a,#c0392b 60%,#7a1f17);box-shadow:0 0 0 4px #ff6b6b55,0 0 34px #ff6b6baa;animation:nucPul 1s ease-in-out infinite}
+@keyframes nucGira{to{transform:rotate(360deg)}}@keyframes nucPul{50%{transform:scale(1.07)}}
+.nuc-in{flex:1;min-width:0;font:inherit;font-size:16.5px;color:#e6f2f5;background:rgba(10,22,30,.85);border:1px solid #2f6b78;border-radius:999px;padding:16px 18px;outline:none}
+.nuc-in::placeholder{color:#7d97a3}.nuc-in:focus{border-color:#7fe3ec;box-shadow:0 0 0 3px #7fe3ec33}
+`; document.head.appendChild(st); })();
+function nucSaudacao(){ const h=new Date().getHours(), n=(PV&&PV.eu&&PV.eu.nome?String(PV.eu.nome).split(" ")[0]:(SESSAO&&/^cmgrtelecom/.test(SESSAO.email||"")?"Carlos":""));
+  return `${h<6?"Boa noite":h<13?"Bom dia":h<20?"Boa tarde":"Boa noite"}${n?", "+n:""}. Em que posso ajudar?`; }
+// localidade a partir da morada "…, 4610-123 LIXA"
+const nucLoc=m=>{ const x=String(m||"").match(/\d{4}-\d{3}\s+([^,|]+)/); return x?x[1].trim().replace(/\s+/g," ").toUpperCase():""; };
+const nucTit=s=>String(s||"").toLowerCase().replace(/(^|[\s-])(\p{L})/gu,(a,b,c)=>b+c.toUpperCase());
+// ------------------------------------------------------------- rede de nós (dados reais, últimos 120 dias)
+function nucMontar(){
+  const C=pqIndice(); if(NUC.sig===C.sig&&NUC.nos.length) return; NUC.sig=C.sig;
+  const lim=pqIso(new Date(Date.now()-120*86400000)), ots=C.ots.filter(r=>r.data>=lim).slice(0,700);
+  const nos=[], lig=[], porK=new Map(), hub=new Map(), add=(k,o)=>{ if(porK.has(k)) return porK.get(k); const n={k,...o,x:0,y:0,vx:0,vy:0,ots:[]}; porK.set(k,n); nos.push(n); return n; };
+  // localidades (hubs): as 7 com mais OTs; o resto junta-se à mais próxima pelo código postal
+  const cont=new Map(); for(const r of ots){ const l=nucLoc(r.c["Morada Completa"]||r.c.Morada); if(l) cont.set(l,(cont.get(l)||0)+1); }
+  const tops=[...cont.entries()].sort((a,b)=>b[1]-a[1]).slice(0,7).map(x=>x[0]);
+  if(!tops.length) tops.push("SEM LOCALIDADE");
+  tops.forEach((l,i)=>{ const a=-Math.PI/2+i*2*Math.PI/tops.length, rr=tops.length>1?260:0; hub.set(l,add("L:"+l,{tipo:"hub",nome:nucTit(l),x0:Math.cos(a)*rr*1.15,y0:Math.sin(a)*rr*.95,r:9})); });
+  const hubDe=r=>{ const l=nucLoc(r.c["Morada Completa"]||r.c.Morada); return hub.get(l)||hub.get(tops[Math.abs([...(l||"x")].reduce((s,c)=>s+c.charCodeAt(0),0))%tops.length]); };
+  for(const r of ots){ const h=hubDe(r); let p=null;
+    if(r.plc){ p=add("P:"+r.plc.k,{tipo:"plc",nome:r.c.PLC,r:3.6,plc:r.plc}); p.ots.push(r); if(!p.hub){ p.hub=h; lig.push([p,h]); } }
+    const ck="C:"+(r.nome||r.otD||r.o.id), cl=add(ck,{tipo:"cli",nome:r.c["Nome de cliente"]||r.c["Nº OT"]||"",r:2.6}); cl.ots.push(r);
+    cl.estado=realizada(r.o)?"ok":(/previst|agend|atribu|despach|curso/i.test(r.c.Estado||"")?"prev":"nao");
+    if(!cl.hub){ cl.hub=h; } if(p&&!cl.plc){ cl.plc=p; lig.push([cl,p]); } else if(!p&&!cl.lig){ cl.lig=1; lig.push([cl,h]); } }
+  // posições: hub fixo; PLC à volta do hub; cliente à volta do PLC
+  let s=17; const rnd=()=>(s=(s*9301+49297)%233280)/233280;
+  for(const n of nos){ if(n.tipo==="hub"){ n.x=n.x0; n.y=n.y0; continue; }
+    const b=n.tipo==="cli"&&n.plc?n.plc:n.hub; const a=rnd()*6.283, d=(n.tipo==="plc"?40+rnd()*110:14+rnd()*30);
+    if(n.tipo==="plc"){ n.x=n.hub.x0+Math.cos(a)*d; n.y=n.hub.y0+Math.sin(a)*d; } else { n.x=(b.x||b.x0)+Math.cos(a)*d; n.y=(b.y||b.y0)+Math.sin(a)*d; } }
+  // algumas ligações "de conhecimento" entre PLCs da mesma célula (a rede fica mais viva, como no TAS)
+  const porCel=new Map(); for(const n of nos) if(n.tipo==="plc"&&n.plc.cel!=null){ const k=n.plc.cel; (porCel.get(k)||porCel.set(k,[]).get(k)).push(n); }
+  for(const g of porCel.values()) for(let i=1;i<g.length&&i<6;i++) lig.push([g[i-1],g[i]]);
+  // afastar nós sobrepostos (poucas iterações)
+  for(let it=0;it<40;it++) for(let i=0;i<nos.length;i++){ const a=nos[i]; if(a.tipo==="hub") continue;
+    for(let j=i+1;j<Math.min(nos.length,i+60);j++){ const b=nos[j]; const dx=a.x-b.x, dy=a.y-b.y, d2=dx*dx+dy*dy; if(d2<144&&d2>0.01){ const f=(12-Math.sqrt(d2))/2; const d=Math.sqrt(d2); a.x+=dx/d*f; a.y+=dy/d*f; if(b.tipo!=="hub"){ b.x-=dx/d*f; b.y-=dy/d*f; } } } }
+  nos.forEach(n=>{ n.fase=rnd()*6.283; });
+  NUC.nos=nos; NUC.lig=lig; NUC.hubs=nos.filter(n=>n.tipo==="hub");
+  NUC.est=Array.from({length:140},()=>({x:rnd(),y:rnd(),r:rnd()*1.1+.2,a:rnd()*.6+.2,f:rnd()*6.283}));
+}
+// ------------------------------------------------------------- desenho
+function nucTam(){ const c=NUC.cv; if(!c) return; const d=Math.min(2,window.devicePixelRatio||1); c.width=c.clientWidth*d; c.height=c.clientHeight*d; NUC.cx.setTransform(d,0,0,d,0,0); }
+function nucEcra(n,W,H,t){ const z=NUC.cam.z, b=Math.sin(t/2600+n.fase)*1.6; return [W/2+(n.x-NUC.cam.x)*z+b, H*0.47+(n.y-NUC.cam.y)*z+Math.cos(t/3100+n.fase)*1.6]; }
+function nucDesenhar(t){
+  const c=NUC.cx, W=NUC.cv.clientWidth, H=NUC.cv.clientHeight; if(!W) { NUC.raf=requestAnimationFrame(nucDesenhar); return; }
+  const k=0.08; NUC.cam.x+=(NUC.alvo.x-NUC.cam.x)*k; NUC.cam.y+=(NUC.alvo.y-NUC.cam.y)*k; NUC.cam.z+=(NUC.alvo.z-NUC.cam.z)*k;
+  c.clearRect(0,0,W,H);
+  for(const e of NUC.est){ c.globalAlpha=e.a*(0.7+0.3*Math.sin(t/900+e.f)); c.fillStyle="#9fb8c2"; c.beginPath(); c.arc(e.x*W,e.y*H,e.r,0,6.283); c.fill(); }
+  const foco=NUC.foco, temF=foco.size>0, P=new Map(); for(const n of NUC.nos) P.set(n,nucEcra(n,W,H,t));
+  c.lineWidth=0.6;
+  for(const [a,b] of NUC.lig){ const A=P.get(a), B=P.get(b), f=temF&&(foco.has(a)||foco.has(b));
+    c.globalAlpha=f?0.95:(temF?0.07:0.22); c.strokeStyle=f?"#7fe3ec":"#4d6f80"; c.lineWidth=f?1.4:0.6; c.beginPath(); c.moveTo(A[0],A[1]); c.lineTo(B[0],B[1]); c.stroke(); }
+  // impulsos a viajar nas ligações (efeito "a pensar")
+  if(NUC.estado==="A PROCURAR"||temF){ c.fillStyle="#7fe3ec"; const L=NUC.lig; for(let i=0;i<Math.min(28,L.length);i++){ const [a,b]=L[(i*37+Math.floor(t/1400))%L.length]; if(temF&&!(foco.has(a)||foco.has(b))&&i%4) continue;
+      const A=P.get(a), B=P.get(b), u=((t/1100)+i*0.13)%1; c.globalAlpha=0.9; c.beginPath(); c.arc(A[0]+(B[0]-A[0])*u,A[1]+(B[1]-A[1])*u,1.6,0,6.283); c.fill(); } }
+  for(const n of NUC.nos){ const [x,y]=P.get(n), f=foco.has(n);
+    const r=n.r*(n.tipo==="hub"?1:Math.min(2.2,Math.max(.8,NUC.cam.z)))*(f?1.9:1);
+    c.globalAlpha=temF&&!f?(n.tipo==="hub"?0.5:0.22):0.9;
+    if(f||n.tipo==="hub"){ c.shadowColor=f?"#7fe3ec":"#ffffff"; c.shadowBlur=f?22:14; }
+    c.fillStyle=f&&n.tipo!=="hub"?"#ffffff":(n.tipo==="hub"?NUC_COR.hub:n.tipo==="plc"?NUC_COR.plc:NUC_COR[n.estado]||NUC_COR.prev);
+    c.beginPath(); c.arc(x,y,r,0,6.283); c.fill(); c.shadowBlur=0;
+    if(f){ c.globalAlpha=0.6+0.4*Math.sin(t/300); c.strokeStyle="#7fe3ec"; c.lineWidth=1.2; c.beginPath(); c.arc(x,y,r+6+3*Math.sin(t/300),0,6.283); c.stroke(); } }
+  // nomes: localidades sempre; nós em foco; PLCs quando há zoom
+  c.font="600 13px system-ui,-apple-system,Segoe UI,Roboto,sans-serif"; c.textBaseline="middle";
+  for(const n of NUC.nos){ const f=foco.has(n); if(!(n.tipo==="hub"||f||(n.tipo==="plc"&&NUC.cam.z>2.2))) continue; const [x,y]=P.get(n);
+    c.globalAlpha=temF&&!f?0.45:1; c.fillStyle=f?"#ffffff":"#dfeaf0"; c.shadowColor="#000"; c.shadowBlur=6; c.fillText(n.tipo==="cli"?nucTit(n.nome):n.nome,x+n.r*1.6+6,y); c.shadowBlur=0; }
+  c.globalAlpha=1;
+  const hh=$("#nucHora"); if(hh&&t-(NUC._h||0)>500){ NUC._h=t; hh.textContent=new Date().toLocaleTimeString("pt-PT"); }
+  NUC.raf=requestAnimationFrame(nucDesenhar);
+}
+function nucFocar(nos){ NUC.foco=new Set(nos.filter(Boolean)); const L=[...NUC.foco];
+  if(!L.length){ NUC.alvo={x:0,y:0,z:nucZoomBase()}; return; }
+  const xs=L.map(n=>n.x), ys=L.map(n=>n.y), w=Math.max(...xs)-Math.min(...xs), h=Math.max(...ys)-Math.min(...ys);
+  const W=NUC.cv.clientWidth||360, H=NUC.cv.clientHeight||640;
+  NUC.alvo={x:(Math.max(...xs)+Math.min(...xs))/2, y:(Math.max(...ys)+Math.min(...ys))/2+30, z:Math.min(3.2,Math.max(nucZoomBase(),Math.min(W*0.6/(w+1),H*0.3/(h+1))))}; }
+function nucZoomBase(){ const W=NUC.cv?.clientWidth||360, H=NUC.cv?.clientHeight||640; return Math.min(W/760,H/820)*1.05; }
+// ------------------------------------------------------------- perguntar e responder
+const nucNoPlc=p=>NUC.nos.find(n=>n.tipo==="plc"&&n.plc.k===p.k);
+const nucNoCli=r=>NUC.nos.find(n=>n.tipo==="cli"&&n.ots.includes(r));
+function nucFrase(R){
+  const I=R.I, p0=R.plcs[0], aqui=p=>p.lat!=null&&AQUI?`, a ${axKm(axDist(AQUI,[p.lat,p.lng]))} de si`:"";
+  const loc=p=>{ const l=p.ots.map(r=>nucLoc(r.c["Morada Completa"]||r.c.Morada)).find(Boolean); return l?nucTit(l):""; };
+  const cel=p=>{ const c=[...p.cels]; return c.length?`célula ${c.join(", ")}`:(p.cel!=null?`célula ${p.cel}`:""); };
+  const otTxt=r=>`${nucTit(r.c["Nome de cliente"]||"cliente sem nome")}, ${pqDH(r.data)}${r.c["Hora início"]?" às "+r.c["Hora início"]:""}`;
+  if(p0&&(p0.s>=85&&(R.plcs.length===1||R.plcs[1].s<p0.s))){ const p=p0.p, l=loc(p), ce=cel(p);
+    let t=`O ${p.nome} `+(p.lat!=null?`fica ${l?"em "+l:"nas coordenadas "+p.lat.toFixed(5)+", "+p.lng.toFixed(5)}${ce?" ("+ce+")":""}${aqui(p)}.`:`não tem coordenadas guardadas${l?"; as OTs dele são em "+l:""}. Pode marcá-lo quando lá passar.`);
+    if(p.nota) t+=` Nota: ${p.nota}.`;
+    t+=p.ots.length?` Tem ${p.ots.length} OT${p.ots.length>1?"s":""}; a última foi ${otTxt(p.ots[0])}.`:" Ainda não tem OTs recolhidas.";
+    return {t, tipo:"plc", p}; }
+  if(R.plcs.length>1){ const L=R.plcs.slice(0,4).map(x=>`${x.p.nome}${cel(x.p)?" ("+cel(x.p)+(loc(x.p)?", "+loc(x.p):"")+")":""}`);
+    return {t:`Encontrei ${R.plcs.length} PLCs com esse número: ${L.join("; ")}${R.plcs.length>4?"…":""}. Diga a célula para eu ir direto, ou toque num.`, tipo:"plcs"}; }
+  const O=R.ots; if(!O.length) return {t:`Não encontrei nada com “${NUC.q}”. Experimente só o fim do número, um nome ou os últimos dígitos do contacto.`, tipo:"nada"};
+  const soData=I.de&&!I.txt.length&&!I.nums.length&&!I.plc&&!I.tel&&!I.ot&&!I.cp&&I.celula==null;
+  if(soData){ const ok=O.filter(x=>realizada(x.r.o)).length; return {t:`${I.diaTxt}: ${O.length} OT${O.length>1?"s":""} — ${ok} realizada${ok===1?"":"s"} e ${O.length-ok} não realizada${O.length-ok===1?"":"s"}. A primeira: ${otTxt([...O].sort((a,b)=>String(a.r.c["Hora início"]).localeCompare(String(b.r.c["Hora início"])))[0].r)}.`, tipo:"ots"}; }
+  const r=O[0].r, c=r.c, mor=c["Morada Completa"]||c.Morada||"";
+  if(O.length===1||O[0].s>=O[1].s*1.6) return {t:`${nucTit(c["Nome de cliente"]||"Cliente")} — OT ${c["Nº OT"]||"?"}, ${pqDH(r.data)}${c["Hora início"]?" às "+c["Hora início"]:""}, ${String(c.Estado||"").toLowerCase()||"sem estado"}.${mor?" Morada: "+mor+".":""}${c.PLC?" "+(/^plc/i.test(c.PLC)?"":"PLC ")+c.PLC+(c["N.º porta PLC"]?", porta "+c["N.º porta PLC"]:"")+".":""}`, tipo:"ot", r};
+  return {t:`Encontrei ${O.length} OTs. A mais provável: ${otTxt(r)}${nucLoc(mor)?", "+nucTit(nucLoc(mor)):""}.`, tipo:"ots"};
+}
+function nucBotoes(F,R){
+  const b=[];
+  if(F.tipo==="plc"){ const p=F.p; if(p.lat!=null){ b.push(`<a class="p" href="${pqWaze(p.lat,p.lng)}" target="_blank" rel="noopener">🚗 Waze</a>`,`<a href="${pqGmaps(p.lat,p.lng)}" target="_blank" rel="noopener">🗺️ Maps</a>`,`<button type="button" data-nterr="${p.lat},${p.lng}">🏘️ Território</button>`); }
+    else b.push(`<button type="button" class="p" data-nmarcar="${esc(p.nome)}">📡 Marcar PLC</button>`);
+    if(p.ots[0]) b.push(`<button type="button" data-nabrir="${esc(p.ots[0].data)}|${esc(p.ots[0].o.id)}">📋 Última OT</button>`); }
+  if(F.tipo==="ot"){ const r=F.r, pc=plcCliente(r.c), mor=r.c["Morada Completa"]||r.c.Morada||"";
+    b.push(`<button type="button" class="p" data-nabrir="${esc(r.data)}|${esc(r.o.id)}">📋 Abrir OT</button>`);
+    if(r.tels[0]) b.push(`<a href="tel:${r.tels[0]}">📞 Ligar</a>`);
+    if(pc.cli||mor) b.push(`<a href="${pc.cli?pqWaze(pc.cli[0],pc.cli[1]):"https://waze.com/ul?q="+encodeURIComponent(mor)+"&navigate=yes"}" target="_blank" rel="noopener">🚗 Waze</a>`); }
+  if(F.tipo==="plcs") return R.plcs.slice(0,6).map(x=>`<button type="button" class="nuc-op" data-nplc="${esc(x.p.k)}"><b>📡 ${esc(x.p.nome)}</b><small>${esc([[...x.p.cels].length?"célula "+[...x.p.cels].join(", "):"",x.p.ots.length+" OTs",x.p.lat==null?"sem coordenadas":""].filter(Boolean).join(" · "))}</small></button>`).join("");
+  if(F.tipo==="ots") b.push(...R.ots.slice(0,3).map(x=>`<button type="button" data-nabrir="${esc(x.r.data)}|${esc(x.r.o.id)}">${esc(nucTit(x.r.c["Nome de cliente"]||x.r.c["Nº OT"]||"OT"))}</button>`));
+  if(F.tipo!=="nada") b.push(`<button type="button" data-nlista="1">≡ Ver tudo</button>`);
+  return `<div class="nuc-bts">${b.join("")}</div>`;
+}
+function nucPerguntar(q,porVoz){
+  q=String(q||"").trim(); if(q.length<2) return; NUC.q=q; PQ.q=q; try{ pqGuardarRec(); }catch(_){ }
+  NUC.estado="A PROCURAR"; nucEstado(); $("#nucOla").style.opacity=".25";
+  setTimeout(()=>{
+    const R=pqProcurar(q); NUC.R=R; const F=nucFrase(R);
+    const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="ot"?[nucNoCli(F.r),F.r.plc&&NUC.nos.find(n=>n.tipo==="plc"&&n.plc.k===F.r.plc.k)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
+    nucFocar(alvo.filter(Boolean));
+    const box=$("#nucResp"); box.hidden=false;
+    box.innerHTML=`<div class="k"><span>RESPOSTA · ${esc(R.I.chips.join(" · ")||q)}</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(F.t)}</div>${nucBotoes(F,R)}`;
+    NUC.estado=F.tipo==="nada"?"SEM RESULTADO":"PRONTO"; nucEstado();
+    if(porVoz&&NUC.falar) nucFalar(F.t);
+  },380);
+}
+function nucFalar(t){ try{ const s=window.speechSynthesis; if(!s) return; s.cancel(); const u=new SpeechSynthesisUtterance(t.replace(/PLC-/g,"PLC ").replace(/-/g," ")); u.lang="pt-PT"; u.rate=1.05;
+  const v=s.getVoices().find(v=>/pt[-_]PT/i.test(v.lang))||s.getVoices().find(v=>/^pt/i.test(v.lang)); if(v) u.voice=v; s.speak(u); }catch(_){ } }
+function nucEstado(){ const e=$("#nucEst"); if(e) e.textContent=NUC.estado; }
+function nucOuvir(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition, b=$("#nucEsf");
+  if(!SR){ $("#nucIn").focus(); toast("Use o 🎤 do teclado para ditar."); return; }
+  if(NUC.voz){ try{ NUC.voz.stop(); }catch(_){ } return; }
+  try{ speechSynthesis.cancel(); }catch(_){ }
+  const r=new SR(); r.lang="pt-PT"; r.interimResults=true; NUC.voz=r; b.classList.add("ouve"); NUC.estado="A ESCUTAR"; nucEstado(); let fim="";
+  r.onresult=e=>{ fim=[...e.results].map(x=>x[0].transcript).join(" "); $("#nucIn").value=fim; };
+  r.onerror=e=>{ if(e.error==="not-allowed") toast("Autorize o microfone para esta página (ou use o 🎤 do teclado)."); };
+  r.onend=()=>{ NUC.voz=null; b.classList.remove("ouve"); if(fim.trim()) nucPerguntar(fim,true); else { NUC.estado="EM ESPERA"; nucEstado(); } };
+  try{ r.start(); }catch(_){ NUC.voz=null; b.classList.remove("ouve"); }
+}
+// ------------------------------------------------------------- abrir / fechar
+function nucAbrir(){
+  if(typeof PV_SO==="function"&&PV_SO()) return;
+  nucMontar();
+  if(!NUC.el){ const el=document.createElement("div"); el.className="nuc"; el.id="nuc"; el.setAttribute("role","dialog"); el.setAttribute("aria-label","Núcleo CACTUS");
+    el.innerHTML=`<canvas id="nucCv" aria-hidden="true"></canvas>
+      <div class="nuc-top"><div>CR · <b>NÚCLEO CACTUS</b><br><span id="nucCont"></span><br><button type="button" id="nucSair">← CONSULTA</button></div>
+        <div class="d"><span id="nucHora"></span><br><span id="nucEst">EM ESPERA</span><br><button type="button" id="nucSom"></button></div></div>
+      <div class="nuc-ola" id="nucOla"><h2 id="nucTit"></h2><p>TOQUE NA ESFERA PARA FALAR · OU ESCREVA</p></div>
+      <div class="nuc-resp" id="nucResp" hidden></div>
+      <div class="nuc-bar"><button type="button" class="nuc-esf" id="nucEsf" aria-label="Falar">🎤</button>
+        <input class="nuc-in" id="nucIn" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pergunte… ex.: onde fica o PLC 071"></div>`;
+    document.body.appendChild(el); NUC.el=el; NUC.cv=$("#nucCv"); NUC.cx=NUC.cv.getContext("2d");
+    $("#nucSair").onclick=nucFechar; $("#nucEsf").onclick=nucOuvir;
+    const som=()=>{ $("#nucSom").textContent=NUC.falar?"🔊 VOZ LIGADA":"🔇 VOZ DESLIGADA"; }; som();
+    $("#nucSom").onclick=()=>{ NUC.falar=!NUC.falar; try{ localStorage.setItem("cr-nuc-falar",NUC.falar?"1":"0"); }catch(_){ } if(!NUC.falar) try{ speechSynthesis.cancel(); }catch(_){ } som(); };
+    $("#nucIn").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); nucPerguntar(e.target.value,false); e.target.blur(); } if(e.key==="Escape") nucFechar(); });
+    el.addEventListener("click",e=>{
+      if(e.target.closest("[data-nfechar]")){ $("#nucResp").hidden=true; nucFocar([]); $("#nucOla").style.opacity="1"; NUC.estado="EM ESPERA"; nucEstado(); return; }
+      const a=e.target.closest("[data-nabrir]"); if(a){ const [d,id]=a.dataset.nabrir.split("|"); const o=(DIAS.find(x=>x.data===d)?.ots||[]).find(x=>String(x.id)===id); nucFechar(); if(o) abrir(d,o.id); return; }
+      const t=e.target.closest("[data-nterr]"); if(t){ const [la,ln]=t.dataset.nterr.split(",").map(Number); nucFechar(); trIrPara(la,ln,18,{raio:true}); return; }
+      const m=e.target.closest("[data-nmarcar]"); if(m){ nucFechar(); PLCM.aba="novo"; plcmAbrir(null); PLCM.aba="novo"; try{ plcmDesenhar(); const i=$("#plcmRef"); if(i) i.value=m.dataset.nmarcar; }catch(_){ } return; }
+      const p=e.target.closest("[data-nplc]"); if(p){ nucPerguntar(p.dataset.nplc,false); $("#nucIn").value=p.dataset.nplc; return; }
+      if(e.target.closest("[data-nlista]")){ nucFechar(); pqAbrir(NUC.q); return; }
+    });
+    // tocar num nó: pergunta por ele
+    let toque=null;
+    NUC.cv.addEventListener("pointerdown",e=>{ toque={x:e.clientX,y:e.clientY,cx:NUC.alvo.x,cy:NUC.alvo.y,t:Date.now()}; NUC.cv.setPointerCapture(e.pointerId); });
+    NUC.cv.addEventListener("pointermove",e=>{ if(!toque) return; const z=NUC.cam.z; NUC.alvo.x=toque.cx-(e.clientX-toque.x)/z; NUC.alvo.y=toque.cy-(e.clientY-toque.y)/z; });
+    NUC.cv.addEventListener("pointerup",e=>{ const T=toque; toque=null; if(!T||Math.hypot(e.clientX-T.x,e.clientY-T.y)>8) return;
+      const W=NUC.cv.clientWidth,H=NUC.cv.clientHeight,t=performance.now(); let best=null,bd=26;
+      for(const n of NUC.nos){ const [x,y]=nucEcra(n,W,H,t), d=Math.hypot(x-e.clientX,y-e.clientY); if(d<bd){ bd=d; best=n; } }
+      if(!best) return; const q=best.tipo==="plc"?best.plc.k:best.tipo==="hub"?best.nome:(best.ots[0]?.c["Nº OT"]?"ot "+best.ots[0].c["Nº OT"]:best.nome);
+      $("#nucIn").value=q; nucPerguntar(q,false); });
+    NUC.cv.addEventListener("wheel",e=>{ e.preventDefault(); NUC.alvo.z=Math.min(5,Math.max(.25,NUC.alvo.z*(e.deltaY>0?0.88:1.14))); },{passive:false});
+    window.addEventListener("resize",()=>{ if(NUC.el&&!NUC.el.hidden) nucTam(); });
+  }
+  NUC.el.hidden=false; document.body.style.overflow="hidden";
+  $("#nucTit").textContent=nucSaudacao(); $("#nucOla").style.opacity="1";
+  $("#nucCont").textContent=`${NUC.nos.length} NÓS · ${NUC.lig.length} LIGAÇÕES`;
+  nucTam(); NUC.cam={x:0,y:0,z:nucZoomBase()*0.6}; nucFocar([]); $("#nucResp").hidden=true; NUC.estado=NUC.nos.length?"EM ESPERA":"SEM DADOS"; nucEstado();
+  cancelAnimationFrame(NUC.raf); NUC.raf=requestAnimationFrame(nucDesenhar);
+  try{ axLocalAuto(); }catch(_){ }
+}
+function nucFechar(){ if(!NUC.el) return; NUC.el.hidden=true; document.body.style.overflow=""; cancelAnimationFrame(NUC.raf); try{ NUC.voz&&NUC.voz.stop(); speechSynthesis.cancel(); }catch(_){ } }
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&NUC.el&&!NUC.el.hidden) nucFechar(); });
+// o botão 🌵 do topo passa a abrir o Núcleo (a lista completa continua em "≡ Ver tudo" e no Enter da pesquisa das OTs)
+(()=>{ const b=$("#btnPq"); if(b){ b.onclick=()=>nucAbrir(); b.title="Núcleo CACTUS — pergunte o que precisar"; } })();
+// <<< MODULOS CACTUS (fim)
 $("#btnSair").onclick=async()=>{
   $("#menu3Pop").hidden=true;
   const t=SESSAO?.access_token; gravarSessao(null); DIAS=[]; fechar(); sessao(false);
