@@ -5224,6 +5224,78 @@ $("#login").onsubmit=async e=>{
   finally{ $("#lBtn").disabled=false; $("#lBtn").textContent="Entrar"; }
 };
 // >>> MODULOS CACTUS (inicio)
+// ====================================================================== COORDENADAS APROXIMADAS PELA MORADA (03/12/2026)
+// Quando uma OT vem sem Latitude/Longitude do cliente (ecrã "Exibir detalhes" não lido), a Consulta procura a morada
+// no OpenStreetMap (Nominatim: só a morada, sem nome nem contactos) e usa esse ponto como casa do cliente "aproximada".
+// Só aceita o ponto se ficar a menos de GEO_MAX_KM do PLC da OT. Guardado neste telemóvel (60 dias). As coordenadas
+// reais do Field Service mandam sempre: assim que a macro as lê, o ponto aproximado deixa de ser usado.
+const GEO={chave:"cr-geo-v1", cache:null, fila:[], aCorrer:false, VALIDADE:60*864e5, MAX_KM:5, DIAS:3};
+function geoCache(){ if(!GEO.cache){ try{ GEO.cache=JSON.parse(localStorage.getItem(GEO.chave)||"{}")||{}; }catch(_){ GEO.cache={}; } } return GEO.cache; }
+function geoGravar(){ try{ localStorage.setItem(GEO.chave,JSON.stringify(GEO.cache||{})); }catch(_){} }
+const geoNorm=m=>String(m||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toUpperCase().replace(/\s+/g," ").trim();
+const geoMorada=c=>String(c["Morada Completa"]||c.Morada||"").trim();
+function geoDe(c){ const m=geoMorada(c); if(!m) return null; const g=geoCache()[geoNorm(m)]; return g&&g.p&&Date.now()-g.t<GEO.VALIDADE?g:null; }
+// variantes da morada, da mais completa para a mais simples (o Nominatim falha com andares/frações: "2 Trás", "R/C", "SN")
+function geoVariantes(m){
+  const s=String(m).replace(/,?\s*Portugal\s*$/i,"").trim(), cp=(s.match(/\b\d{4}-\d{3}\b/)||[""])[0];
+  const partes=s.split(",").map(x=>x.trim()).filter(Boolean), rua=partes[0]||"";
+  const num=(partes.slice(1).find(x=>/^\d{1,4}[A-Za-z]?$/.test(x))||"");
+  const local=(s.match(/([A-Za-zÀ-ÿ' .-]+?)\s*\d{4}-\d{3}|\d{4}-\d{3}\s+([A-Za-zÀ-ÿ' .-]+)/)||[]).slice(1).find(Boolean)||"";
+  const out=[s, [rua,num,cp,local.trim()].filter(Boolean).join(", "), [rua,cp].filter(Boolean).join(", "), [rua,local.trim()].filter(Boolean).join(", ")];
+  return [...new Set(out.filter(x=>x&&x.length>6))];
+}
+async function geoProcurar(m,plc){
+  for(const q of geoVariantes(m)){
+    try{
+      const r=await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&countrycodes=pt&accept-language=pt&q="+encodeURIComponent(q),{headers:{Accept:"application/json"}});
+      if(!r.ok) continue; const l=await r.json();
+      for(const x of l||[]){ const p=[+(+x.lat).toFixed(6),+(+x.lon).toFixed(6)]; if(!isFinite(p[0])||!isFinite(p[1])) continue;
+        if(plc&&axDist(plc,p)>GEO.MAX_KM) continue;   // longe demais do PLC: morada errada / outra terra com o mesmo nome de rua
+        return {p,q,t:Date.now(),tipo:x.addresstype||x.type||""}; }
+    }catch(_){}
+    await new Promise(ok=>setTimeout(ok,1100));   // regras do Nominatim: no máximo 1 pedido por segundo
+  }
+  return null;
+}
+// OTs recentes (hoje e últimos GEO.DIAS dias) sem coordenadas do cliente → procurar a morada, uma de cada vez
+function geoPreencher(){
+  if(GEO.aCorrer||!navigator.onLine||typeof DIAS==="undefined") return;
+  const lim=new Date(Date.now()-GEO.DIAS*864e5).toISOString().slice(0,10), C=geoCache(), vistos=new Set();
+  GEO.fila=[];
+  for(const d of DIAS||[]){ if(!d||d.data<lim) continue;
+    for(const o of d.ots||[]){ const c=o.campos||{}, m=geoMorada(c), k=geoNorm(m);
+      if(!m||vistos.has(k)||plcClienteFS(c).cli) continue; vistos.add(k);
+      const g=C[k]; if(g&&Date.now()-g.t<(g.p?GEO.VALIDADE:864e5)) continue;   // falhou há menos de 1 dia: não insistir
+      GEO.fila.push({k,m,plc:plcClienteFS(c).plc}); } }
+  if(!GEO.fila.length) return;
+  GEO.aCorrer=true;
+  (async()=>{ let novos=0;
+    try{ for(const it of GEO.fila){ const g=await geoProcurar(it.m,it.plc); geoCache()[it.k]=g||{p:null,t:Date.now()}; geoGravar(); if(g) novos++; await new Promise(ok=>setTimeout(ok,1100)); } }
+    finally{ GEO.aCorrer=false; }
+    if(novos){ try{ render(); }catch(_){} try{ if(VISTA==="ini") renderIni(); }catch(_){} try{ if(typeof ABERTA!=="undefined"&&ABERTA&&!$("#ficha").hidden) desenharFicha(); }catch(_){} }
+  })();
+}
+// plcCliente original (só Field Service) fica disponível; o novo usa a morada quando faltam as coordenadas do cliente
+const plcClienteFS=plcCliente;
+plcCliente=function(c){
+  const r=plcClienteFS(c||{}); if(r.cli) return r;
+  const g=geoDe(c||{}); if(!g) return r;
+  const cli=g.p; if(!r.plc) return {plc:null,cli,dist:"",rota:"",aprox:true};
+  const m=axDist(r.plc,cli)*1000;
+  return {plc:r.plc,cli,aprox:true,dist:(m<1000?Math.round(m)+" m":(m/1000).toFixed(1).replace(".",",")+" km")+" (aprox.)",
+    rota:`https://www.google.com/maps/dir/?api=1&origin=${r.plc[0]},${r.plc[1]}&destination=${cli[0]},${cli[1]}&travelmode=${m>800?"driving":"walking"}`};
+};
+// o aviso vermelho "sem coordenadas" continua só para as OTs que nem pela morada se encontram
+// (semCoordCli usa plcCliente, por isso já conta com o ponto aproximado)
+// cartão Rota da ficha: dizer que o ponto do cliente é aproximado
+{ const _cart=axCartoes; axCartoes=function(d,o,loc){ const C=_cart(d,o,loc), c=o&&o.campos||{};
+    if(C&&C.rota&&!plcClienteFS(c).cli&&geoDe(c)){ const h0=C.rota.h; C.rota.s="≈ "+String(plcCliente(c).dist||"").replace(" (aprox.)","")+" · aprox.";
+      C.rota.h=()=>h0()+`<div class="dx-aviso">📍 Casa do cliente <b>aproximada pela morada</b> (o ecrã “Exibir detalhes” desta OT ainda não foi lido). A próxima recolha do dia volta a lê-la.</div>`; }
+    return C; }; }
+{ const _ri=renderIni; renderIni=function(){ const r=_ri.apply(this,arguments); setTimeout(geoPreencher,800); return r; }; }
+setTimeout(geoPreencher,3000);
+// distância excessiva só com coordenadas reais (o ponto pela morada pode estar a dezenas de metros da casa)
+{ const _dx=distExcessiva; distExcessiva=function(c){ return plcClienteFS(c||{}).cli?_dx(c):""; }; }
 // ====================================================================== 📴 MODO OFFLINE + SÓ TRAZ O QUE MUDOU (29/11/2026)
 // Antes: cada abertura descarregava da nuvem TODOS os dias (até 2000, com OTs, Feed, equipamentos) e guardava só em memória,
 // por isso era lenta com rede fraca e sem rede não havia dados.
