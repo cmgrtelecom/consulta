@@ -2801,13 +2801,32 @@ function finComTelemovel0(M0){
   M.estimativa={ots:n,valor:Math.round(soma*100)/100,retiradas:tira};
   return M;
 }
+// Mês que o PC ainda não enviou (ex.: início do mês): a Consulta monta-o a partir das OTs do telemóvel,
+// com a meta e os valores por tipo do último mês do PC. Os valores certos chegam quando o PC enviar o mês.
+function finMesTelemovel(){
+  if(!FINC||!(FINC.meses||[]).length||!FINC.por_mes) return;
+  const pad=n=>String(n).padStart(2,"0"), h=new Date(), hoje=`${h.getFullYear()}-${pad(h.getMonth()+1)}-${pad(h.getDate())}`;
+  const mes=hoje.slice(0,4)+hoje.slice(5,7);
+  if(FINC.por_mes[mes]&&!FINC.por_mes[mes]._telemovel) return;
+  const base=FINC.meses.map(m=>FINC.por_mes[m]).find(M=>M&&M.prod&&(M.prod.dias||[]).length&&+M.prod.meta_dia>0);
+  if(!base) return;
+  const B=base.prod, trabDow=[0,1,2,3,4,5,6].map(d=>{ const xs=B.dias.filter(x=>x.dow===d); return xs.length?xs.filter(x=>x.trabalho).length*2>=xs.length:d<5; });
+  const ano=+mes.slice(0,4), mm=+mes.slice(4,6), nd=new Date(ano,mm,0).getDate(), dias=[];
+  for(let d=1;d<=nd;d++){ const data=`${ano}-${pad(mm)}-${pad(d)}`, dow=(new Date(ano,mm-1,d).getDay()+6)%7;
+    dias.push({data,dow,trabalho:trabDow[dow],valor:0,previsto:0,ots:0,mix:{},passado:data<=hoje}); }
+  const P={dias,meta_dia:B.meta_dia,referencia:B.referencia||{},combos:B.combos||[],corte:hoje};
+  finRecalc(P);
+  FINC.por_mes[mes]={mes,tem_auto:false,_telemovel:true,ots:[],ots_resumo:{seguimento:0},custos:{},prod:P};
+  if(!FINC.meses.includes(mes)){ FINC.meses=[mes,...FINC.meses]; if(!FIN_MES||FIN_MES<mes) FIN_MES=mes; }
+}
 function renderFin(){
   const el=$("#vFin");
+  try{ finMesTelemovel(); }catch(e){ console.warn("Finanças mês telemóvel:",e); }
   if(!FINC||!(FINC.meses||[]).length){ el.innerHTML='<div class="vazio"><b>Ainda não há Finanças online.</b><br>Aparecem depois de abrir o painel no PC (são enviadas sozinhas).</div>'; return; }
   if(!FIN_MES||!FINC.por_mes[FIN_MES]) FIN_MES=FINC.meses[0];
   const M=finComTelemovel(FINC.por_mes[FIN_MES]);
   const top=`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-    <select id="finMes" style="font:inherit;padding:7px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg)">${FINC.meses.map(m=>`<option value="${m}" ${m===FIN_MES?"selected":""}>${fmesNome(m)}${FINC.por_mes[m].tem_auto?"":" · só coleta"}</option>`).join("")}</select>
+    <select id="finMes" style="font:inherit;padding:7px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg)">${FINC.meses.map(m=>`<option value="${m}" ${m===FIN_MES?"selected":""}>${fmesNome(m)}${FINC.por_mes[m]._telemovel?" · do telemóvel":FINC.por_mes[m].tem_auto?"":" · só coleta"}</option>`).join("")}</select>
     <div class="seg" role="group">${[["resumo","Resumo"],["ots","OTs"],["prod","🎯 Produtividade"],["custos","⛽ Custos"]].map(([k,l])=>`<button data-fs="${k}" aria-pressed="${FIN_SUB===k}">${l}</button>`).join("")}</div></div>
     <div class="fmut">Dados do painel do PC · atualizado ${FINC.gerado?new Date(FINC.gerado).toLocaleString("pt-PT",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"—"} · valores sem IVA</div>${M.estimativa?`<div style="font-size:13.5px;line-height:1.45;background:var(--warn-bg);border:1px solid var(--warn);border-radius:12px;padding:10px 12px;margin:8px 0">📱 A Consulta decide o estado das OTs.${M.estimativa.ots?` ≈ Inclui <b>${M.estimativa.ots} OT${M.estimativa.ots>1?"s":""} realizada${M.estimativa.ots>1?"s":""} na Consulta</b> que o PC ainda não contava (≈ ${feur(M.estimativa.valor)}, valor médio por tipo de OT).`:""}${M.estimativa.retiradas?` Retirada${M.estimativa.retiradas>1?"s":""} <b>${M.estimativa.retiradas} OT${M.estimativa.retiradas>1?"s":""}</b> que o PC contava mas a Consulta tem como não realizada${M.estimativa.retiradas>1?"s":""}.`:""} Os valores certos chegam com o Auto da PROEF.</div>`:""}`;
   let corpo="";
@@ -2896,7 +2915,7 @@ function finResumoHtml(M){
   if(!M.tem_auto){
     const r=M.ots_resumo||{}, prev=(M.ots||[]).filter(o=>o.previsto).reduce((s,o)=>s+(o.total||0),0);
     return `<div class="fkp"><div><b>${(M.ots||[]).length}</b>OTs coletadas</div><div class="warn"><b>${r.seguimento||0}</b>à espera do Auto</div><div><b>≈ ${feur(prev)}</b>valor previsto</div><div class="${fst(P.pct_ate_hoje)}"><b>${P.pct_ate_hoje??"—"}%</b>da meta até ${fdm(P.corte)}</div></div>
-      <div class="vazio">O Auto_Envio de <b>${fmesNome(M.mes)}</b> ainda não chegou. Veja as OTs coletadas e a produtividade nos outros separadores.</div>`;
+      ${M._telemovel?`<div class="vazio">📱 <b>${fmesNome(M.mes)}</b> ainda não veio do PC: estes números são montados no telemóvel com as OTs realizadas na Consulta (valor médio por tipo) e a meta do último mês. Ficam certos quando o PC enviar o mês.</div>`:""}<div class="vazio">O Auto_Envio de <b>${fmesNome(M.mes)}</b> ainda não chegou. Veja as OTs coletadas e a produtividade nos outros separadores.</div>`;
   }
   const R=M.resumo, ms=R.material_saldo||{};
   const kp=`<div class="fkp"><div class="${R.confere?"ok":"warn"}"><b>${feur(R.recebido)}</b>Recebido${R.recibo_data?" · "+esc(R.recibo_data):""}${R.confere?" · ✓ confere":R.recebido!=null?" · ⚠ não confere":" · falta o recibo"}</div>
