@@ -5769,10 +5769,18 @@ const NUC_COR={plc:"#d9a441", ok:"#3fa07a", nao:"#c75050", prev:"#4f7fd1", hub:"
 .nuc-op{display:block;width:100%;text-align:left;font:inherit;background:transparent;border:0;border-top:1px solid #23485366;color:#e6f2f5;padding:8px 0;cursor:pointer}
 .nuc-op small{display:block;color:#8fb3c2;font-size:12.5px}
 .nuc-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:12px;padding:10px 12px calc(12px + env(safe-area-inset-bottom,0px))}
-.nuc-esf{position:relative;width:76px;height:76px;flex:none;border-radius:50%;border:0;cursor:pointer;color:#fff;font-size:28px;
-  background:radial-gradient(circle at 35% 30%,#5fd9ec,#0e7f98 55%,#0a4f63);box-shadow:0 0 0 4px #39b9cf55,0 0 28px #39b9cf88}
-.nuc-esf::before{content:"";position:absolute;inset:-10px;border-radius:50%;border:1px dashed #39b9cf66;animation:nucGira 14s linear infinite}
-.nuc-esf.ouve{background:radial-gradient(circle at 35% 30%,#ff8a8a,#c0392b 60%,#7a1f17);box-shadow:0 0 0 4px #ff6b6b55,0 0 34px #ff6b6baa;animation:nucPul 1s ease-in-out infinite}
+.nuc-esf{position:relative;width:74px;height:74px;flex:none;margin:0 6px 0 8px;border-radius:50%;border:0;cursor:pointer;color:#7fe3ec;display:grid;place-items:center;padding:0;
+  background:radial-gradient(circle,#0d2a38 0 46%,#081821 47% 62%,#050d13 63%);box-shadow:inset 0 0 0 1.5px currentColor,inset 0 0 22px #39b9cf40,0 0 24px #39b9cf33;transition:color .3s,box-shadow .3s}
+.nuc-esf svg{width:30px;height:30px;filter:drop-shadow(0 0 6px currentColor);position:relative;z-index:1}
+.nuc-esf::before{content:"";position:absolute;inset:-7px;border-radius:50%;opacity:.85;animation:nucGira 9s linear infinite;
+  background:conic-gradient(currentColor 0 9%,transparent 9% 25%,currentColor 25% 34%,transparent 34% 50%,currentColor 50% 59%,transparent 59% 75%,currentColor 75% 84%,transparent 84%);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px));mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px))}
+.nuc-esf::after{content:"";position:absolute;inset:-15px;border-radius:50%;opacity:.45;animation:nucGira 40s linear infinite reverse;
+  background:repeating-conic-gradient(currentColor 0 1.2deg,transparent 1.2deg 7.5deg);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 5px));mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 5px))}
+.nuc-esf.ouve{color:#ff5d73;box-shadow:inset 0 0 0 1.5px currentColor,inset 0 0 24px #ff5d7350,0 0 30px #ff5d7366}
+.nuc-esf.ouve::before{animation-duration:1.6s}.nuc-esf.ouve::after{animation-duration:8s;opacity:.7}
+.nuc-esf:active{transform:scale(.96)}
 @keyframes nucGira{to{transform:rotate(360deg)}}@keyframes nucPul{50%{transform:scale(1.07)}}
 .nuc-in{flex:1;min-width:0;font:inherit;font-size:16.5px;color:#e6f2f5;background:rgba(10,22,30,.85);border:1px solid #2f6b78;border-radius:999px;padding:16px 18px;outline:none}
 .nuc-in::placeholder{color:#7d97a3}.nuc-in:focus{border-color:#7fe3ec;box-shadow:0 0 0 3px #7fe3ec33}
@@ -5922,7 +5930,7 @@ function nucAbrir(){
         <div class="d"><span id="nucHora"></span><br><span id="nucEst">EM ESPERA</span><br><button type="button" id="nucSom"></button></div></div>
       <div class="nuc-ola" id="nucOla"><h2 id="nucTit"></h2><p>TOQUE NA ESFERA PARA FALAR · OU ESCREVA</p></div>
       <div class="nuc-resp" id="nucResp" hidden></div>
-      <div class="nuc-bar"><button type="button" class="nuc-esf" id="nucEsf" aria-label="Falar">🎤</button>
+      <div class="nuc-bar"><button type="button" class="nuc-esf" id="nucEsf" aria-label="Falar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"/><path d="M12 17v3.5M8.5 20.5h7"/><path d="M11 6h2M11 8.5h2" stroke-width="1.1" opacity=".7"/></svg></button>
         <input class="nuc-in" id="nucIn" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pergunte… ex.: onde fica o PLC 071"></div>`;
     document.body.appendChild(el); NUC.el=el; NUC.cv=$("#nucCv"); NUC.cx=NUC.cv.getContext("2d");
     $("#nucSair").onclick=nucFechar; $("#nucEsf").onclick=nucOuvir;
@@ -5984,11 +5992,20 @@ const CONV_FUNDO=/\b(a fundo|em detalhe|detalhad|profund|analisa bem|relat[oó]r
 .nuc-ctl{position:absolute;right:12px;top:calc(10px + env(safe-area-inset-top,0px));display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:3}
 .nuc-ctl .menu{display:none;flex-direction:column;gap:6px;align-items:flex-end}.nuc-ctl.aberto .menu{display:flex}
 .nuc.conv #nucSom,.nuc.conv .nuc-top .d{visibility:hidden}
-.nuc.conv.tem canvas{opacity:.35;transition:opacity .5s}
+.nuc.conv.tudo canvas{opacity:.35;transition:opacity .5s}
+.nuc-conv.um{max-height:32vh;mask-image:none;gap:0}
+.nuc-conv.um .nb{max-width:100%;padding:8px 12px;font-size:15px;background:rgba(10,24,34,.82)}
+.nuc-conv.um .nb:not(.abre) .t{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+.nuc-conv.um .nb.longo:not(.abre) .t::after{content:''}
+.nuc-conv.um .nb-sug{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-top:6px}.nuc-conv.um .nb-sug::-webkit-scrollbar{display:none}
+.nuc-conv.um .nb-sug button{white-space:nowrap;flex:0 0 auto}
+.nb .q .x{font:inherit;color:#8fb3c2;background:none;border:0;padding:0 2px;cursor:pointer}
+.nuc-conv.tudo{background:rgba(6,11,18,.92);border-radius:14px;padding:8px;top:calc(56px + env(safe-area-inset-top,0px));max-height:none}
+.nuc-pill{align-self:flex-start;font:12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#7fe3ec;background:rgba(6,11,18,.7);border:1px solid #23485f;border-radius:999px;padding:6px 12px;cursor:pointer}
 .nuc-maos{position:absolute;left:10px;bottom:calc(92px + env(safe-area-inset-bottom,0px));font:11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#06141a;background:#7fe3ec;border-radius:999px;padding:4px 10px;z-index:3}
 .nuc-ctl button{font:12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;color:#8fb3c2;background:rgba(6,11,18,.6);border:1px solid #23485f;border-radius:999px;padding:6px 10px;cursor:pointer;text-align:right}
 .nuc-ctl button.on{color:#06141a;background:#7fe3ec;border-color:#7fe3ec}
-.nuc-esf.fala{animation:nucFala .5s ease-in-out infinite alternate;box-shadow:0 0 0 6px #7fe3ec44,0 0 42px #7fe3ecaa}
+.nuc-esf.fala{box-shadow:inset 0 0 0 1.5px currentColor,inset 0 0 26px #7fe3ec66,0 0 40px #7fe3ec88}.nuc-esf.fala svg{animation:nucFala .45s ease-in-out infinite alternate}.nuc-esf.fala::before{animation-duration:2.5s}
 @keyframes nucFala{to{transform:scale(1.09)}}
 .nuc.conv.tem .nuc-ola{display:none}
 `; document.head.appendChild(st); })();
@@ -6037,14 +6054,20 @@ function convPararFala(){ CONV.falaId=null; try{ if(CONV_AUDIO){ const a=CONV_AU
 // ----------------------------------------------------------- bolhas
 function convHTML(m){
   if(m.quem==="eu") return `<div class="nb eu">${esc(m.texto)}</div>`;
-  const sug=(m.sugestoes||[]).map(s=>`<button type="button" data-csug="${esc(s)}">${esc(s)}</button>`).join("");
+  const sug=(m.sugestoes||[]).slice(0,CONV.verTudo?3:2).map(s=>`<button type="button" data-csug="${esc(s)}">${esc(s)}</button>`).join("");
   const ac=(m.acoes||[]).map((a,i)=>`<button type="button" class="ac" data-cac="${m.id}|${i}">${esc(a.rotulo||a.tipo)}</button>`).join("");
   const extra=m.extra||"", fundo=m.ia&&!m.profundo?`<button type="button" data-cfundo="${m.id}">🔬 Analisar a fundo</button>`:"";
-  return `<div class="nb${m.pensa?" pensa":""}" id="nb${m.id}"><div class="q"><span>${m.ia?(m.profundo?"🔬 CACTUS · ANÁLISE":"✨ CACTUS"):m.resumo?"🌵 CACTUS · RESUMO DO DIA":"🌵 CACTUS"}</span><small>${m.hora||""}</small></div><div class="t">${esc(m.texto)}</div>${extra}${(sug||ac||fundo)?`<div class="nb-sug">${ac}${sug}${fundo}</div>`:""}</div>`;
+  return `<div class="nb${m.pensa?" pensa":""}" id="nb${m.id}"><div class="q"><span>${m.ia?(m.profundo?"🔬 CACTUS · ANÁLISE":"✨ CACTUS"):m.resumo?"🌵 CACTUS · RESUMO DO DIA":"🌵 CACTUS"}</span><small>${m.hora||""}${CONV.verTudo?"":` <button type="button" class="x" data-cesc="1" aria-label="Esconder">✕</button>`}</small></div><div class="t">${esc(m.texto)}</div>${extra}${(sug||ac||fundo)?`<div class="nb-sug">${ac}${sug}${fundo}</div>`:""}</div>`;
 }
 let CONV_ID=0;
-function convPor(m){ m.id=m.id||++CONV_ID; m.hora=new Date().toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"}); CONV.msgs.push(m); CONV.msgs=CONV.msgs.slice(-40); convDesenhar(); return m; }
-function convDesenhar(){ const el=$("#nucConv"); if(!el) return; el.innerHTML=CONV.msgs.slice(-4).map(convHTML).join(""); el.scrollTop=el.scrollHeight; NUC.el?.classList.toggle("tem",CONV.msgs.length>0); }
+function convPor(m){ m.id=m.id||++CONV_ID; m.hora=new Date().toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"}); CONV.msgs.push(m); CONV.msgs=CONV.msgs.slice(-40); if(m.quem!=="eu") CONV.escondida=false; convDesenhar(); return m; }
+// por defeito só a última resposta do Cactus, curta, por baixo da constelação; a conversa toda fica em ⋯ → CONVERSA
+function convDesenhar(){ const el=$("#nucConv"); if(!el) return;
+  el.classList.toggle("tudo",!!CONV.verTudo); el.classList.toggle("um",!CONV.verTudo); NUC.el?.classList.toggle("tudo",!!CONV.verTudo);
+  if(CONV.verTudo){ el.innerHTML=`<button type="button" class="nuc-pill" data-cfechatudo="1">✕ FECHAR CONVERSA</button>`+CONV.msgs.slice(-20).map(convHTML).join(""); el.scrollTop=el.scrollHeight; }
+  else { const u=[...CONV.msgs].reverse().find(m=>m.quem!=="eu");
+    el.innerHTML=!u?"":CONV.escondida?`<button type="button" class="nuc-pill" data-cver="1">💬 VER RESPOSTA</button>`:convHTML(u); el.scrollTop=0; }
+  NUC.el?.classList.toggle("tem",CONV.msgs.length>0); }
 // ----------------------------------------------------------- resumo do dia (local, grátis)
 function convResumo(){
   const hoje=pqIso(new Date()), d=(DIAS||[]).find(x=>x.data===hoje), h=new Date().getHours(), n=PV?.eu?.nome?String(PV.eu.nome).split(" ")[0]:"Carlos";
@@ -6122,6 +6145,7 @@ async function convIA(q,porVoz,profundo){
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.ok) throw new Error(j.erro||("erro "+r.status));
     CONV.hist.push({role:"user",content:q},{role:"assistant",content:j.bruto_assistente||j.texto}); CONV.hist=CONV.hist.slice(-10); CONV.ultimoIA=Date.now();
+    convLimparIA(j);
     Object.assign(m,{pensa:false,texto:j.texto||"…",sugestoes:j.sugestoes||[],acoes:(j.acoes||[]).filter(a=>a&&a.tipo),pergunta:q});
     const foco=(m.acoes||[]).map(a=>a.ref&&convOT(a.ref)).filter(Boolean).map(x=>NUC.nos.find(n=>n.tipo==="cli"&&n.ots.some(r=>r.o===x.o)));
     nucFocar(foco.filter(Boolean)); convDesenhar(); convSom("resp"); NUC.estado="PRONTO"; nucEstado();
@@ -6131,6 +6155,17 @@ async function convIA(q,porVoz,profundo){
     Object.assign(m,{pensa:false,texto:rede?"Perdi a ligação por um momento. Tenta outra vez daqui a pouco; as pesquisas de PLC, clientes e OTs continuam a funcionar sem rede.":s,sugestoes:[],acoes:[]});
     convDesenhar(); NUC.estado="ERRO"; nucEstado(); convFalar(m.texto,()=>convDepois(porVoz));
   }finally{ CONV.aPensar=false; }
+}
+// a resposta pode chegar como JSON em texto (ou cortado a meio): tirar só o texto, as sugestões e as ações inteiras
+function convLimparIA(j){
+  let t=String(j.texto||"").trim(); if(!/^\s*(```(json)?\s*)?\{\s*"texto"/.test(t)) return j;
+  t=t.replace(/^```(json)?\s*/,"").replace(/```\s*$/,"");
+  try{ const o=JSON.parse(t); j.texto=o.texto||""; j.sugestoes=o.sugestoes||j.sugestoes||[]; j.acoes=o.acoes||j.acoes||[]; return j; }catch(_){ }
+  const str=k=>{ const r=t.match(new RegExp('"'+k+'"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"')); if(!r) return null; try{ return JSON.parse('"'+r[1]+'"'); }catch(_){ return r[1]; } };
+  j.texto=str("texto")||t.replace(/^\{\s*"texto"\s*:\s*"/,"").replace(/"\s*,\s*"sugestoes[\s\S]*$/,"");
+  const sg=t.match(/"sugestoes"\s*:\s*\[([^\]]*)\]/); j.sugestoes=[]; if(sg){ try{ j.sugestoes=JSON.parse("["+sg[1]+"]"); }catch(_){ } }
+  j.acoes=[]; const ac=t.match(/"acoes"\s*:\s*\[([\s\S]*)/); if(ac){ for(const x of ac[1].match(/\{[^{}]*\}/g)||[]){ try{ j.acoes.push(JSON.parse(x)); }catch(_){ } } }
+  return j;
 }
 function convDepois(porVoz){ if(CONV.maos&&NUC.el&&!NUC.el.hidden) setTimeout(()=>{ if(!CONV.falando&&!CONV.ouvindo) convOuvir(true); },350); }
 // ----------------------------------------------------------- ouvir (microfone)
@@ -6164,7 +6199,7 @@ function convAcao(a){
 }
 // ----------------------------------------------------------- controlos e ligação ao Núcleo
 function convCtl(){ const c=$("#nucCtl"); if(!c) return;
-  c.innerHTML=`<button type="button" data-cmenu="1" aria-label="Opções">⋯</button><div class="menu"><button type="button" data-cmaos="1" class="${CONV.maos?"on":""}">${CONV.maos?"● MÃOS LIVRES":"MÃOS LIVRES"}</button><button type="button" data-cfalar="1">${NUC.falar?"🔊 VOZ LIGADA":"🔇 VOZ DESLIGADA"}</button><button type="button" data-cvoz="1">MUDAR VOZ ▸</button><button type="button" data-cnova="1">NOVA CONVERSA</button></div>`;
+  c.innerHTML=`<button type="button" data-cmenu="1" aria-label="Opções">⋯</button><div class="menu"><button type="button" data-cmaos="1" class="${CONV.maos?"on":""}">${CONV.maos?"● MÃOS LIVRES":"MÃOS LIVRES"}</button><button type="button" data-cfalar="1">${NUC.falar?"🔊 VOZ LIGADA":"🔇 VOZ DESLIGADA"}</button><button type="button" data-cvoz="1">MUDAR VOZ ▸</button><button type="button" data-ctudo="1">💬 CONVERSA (${CONV.msgs.length})</button><button type="button" data-cnova="1">NOVA CONVERSA</button></div>`;
   let mb=$("#nucMaos"); if(!mb&&NUC.el){ mb=document.createElement("div"); mb.id="nucMaos"; mb.className="nuc-maos"; mb.textContent="● MÃOS LIVRES"; NUC.el.appendChild(mb); } if(mb) mb.hidden=!CONV.maos;
   try{ localStorage.setItem("cr-nuc-maos",CONV.maos?"1":"0"); }catch(_){ } }
 nucPerguntar=function(q,porVoz){ return convPerguntar(q,porVoz); };
@@ -6179,7 +6214,12 @@ nucOuvir=function(){ CONV.silencios=0; convOuvir(false); };
         const s=e.target.closest("[data-csug]"); if(s){ convPerguntar(s.dataset.csug,false); return; }
         const a=e.target.closest("[data-cac]"); if(a){ const [id,i]=a.dataset.cac.split("|"); const m=CONV.msgs.find(x=>String(x.id)===id); if(m&&m.acoes[+i]) convAcao(m.acoes[+i]); return; }
         const f=e.target.closest("[data-cfundo]"); if(f){ const m=CONV.msgs.find(x=>String(x.id)===f.dataset.cfundo); convIA(m?.pergunta||CONV.ultimaPerg,false,true); return; }
-        if(e.target.closest("[data-cmenu]")){ $("#nucCtl").classList.toggle("aberto"); return; }
+        if(e.target.closest("[data-cesc]")){ CONV.escondida=true; convDesenhar(); return; }
+        if(e.target.closest("[data-cver]")){ CONV.escondida=false; convDesenhar(); return; }
+        if(e.target.closest("[data-ctudo]")){ $("#nucCtl").classList.remove("aberto"); CONV.verTudo=true; convDesenhar(); return; }
+        if(e.target.closest("[data-cfechatudo]")){ CONV.verTudo=false; convDesenhar(); return; }
+        { const t=e.target.closest(".nuc-conv.um .nb .t"); if(t){ t.parentElement.classList.toggle("abre"); return; } }
+        if(e.target.closest("[data-cmenu]")){ convCtl();  $("#nucCtl").classList.toggle("aberto"); return; }
         if(e.target.closest("[data-cfalar]")){ NUC.falar=!NUC.falar; try{ localStorage.setItem("cr-nuc-falar",NUC.falar?"1":"0"); }catch(_){ } if(!NUC.falar) convPararFala(); convCtl(); $("#nucCtl").classList.add("aberto"); return; }
         if(e.target.closest("[data-cmaos]")){ $("#nucCtl").classList.remove("aberto"); CONV.maos=!CONV.maos; convCtl(); if(CONV.maos){ convSom("abrir"); convOuvir(true); } else { try{ NUC.voz&&NUC.voz.stop(); }catch(_){ } } return; }
         if(e.target.closest("[data-cvoz]")&&CONV_NEURAL){ CONV_NEURAL=false; toast("Voz do telemóvel"); convFalar("Voz do telemóvel."); return; }
