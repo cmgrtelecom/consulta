@@ -5485,20 +5485,28 @@ function pqInterpretar(txt){
   if(I.txt.length) I.chips.push(...I.txt.map(t=>"“"+t+"”"));
   return I;
 }
+// equipamentos e materiais de uma OT (a leitura pode vir {valores:{…}} ou já plana)
+function pqEqItens(o){
+  const L=[...(o.equip||[]).map(e=>["eq",e]),...(o.naoser||[]).map(e=>["ns",e])], out=[];
+  for(const [k,e] of L){ const v=(e&&e.valores)||e||{};
+    const nome=String(v["Equipamento / Serviço"]||v["Material / Tarefa"]||"").trim(), serie=String(v["Nº Série"]||"").trim(), cod=String(v["Código"]||"").trim(), acao=String(v["Ação"]||"").trim();
+    if(!nome&&!serie) continue;
+    const t=norm([nome,serie,cod,acao].join(" ")); out.push({k,nome,serie,cod,acao,qt:v.Quantidade||"",t,c:t.replace(/[^a-z0-9]/g,""),sc:norm(serie).replace(/[^a-z0-9]/g,"")}); }
+  return out; }
 // --------------------------------------------------------------- 2) índice (refeito só quando os dados mudam)
 function pqIndice(){
   const sig=(DIAS||[]).length+"|"+(DIAS||[]).reduce((n,d)=>n+(d.ots||[]).length,0)+"|"+((DIAS||[])[0]?.data||"")+"|"+(PLCM?.lista?.length||0);
   if(PQ.cache.sig===sig) return PQ.cache;
   const ots=[];
   for(const d of DIAS||[]) for(const o of d.ots||[]){ const c=o.campos||{};
-    const eq=[...(o.equip||[]),...(o.naoser||[])].map(e=>Object.values(e||{}).join(" ")).join(" | ");
+    const eqItens=pqEqItens(o), eq=eqItens.map(x=>x.t).join(" | ");
     const tels=["Contacto de cliente","Contacto acompanhamento","Contactos alternativos"].flatMap(k=>String(c[k]||"").match(/(?:\+?351)?\s*[29](?:[\s.-]?\d){8}/g)||[]).map(x=>pqDig(x).slice(-9));
     const mor=[c["Morada Completa"],c.Morada].filter(Boolean).join(" | ");
     const outros=Object.entries(c).filter(([k])=>!k.startsWith("_")&&!PROTEGIDOS.has(k)).map(([,v])=>v).join(" | ");
     ots.push({d,o,c,data:d.data, ot:norm(c["Nº OT"]), otD:pqDig(c["Nº OT"]), nome:norm(c["Nome de cliente"]), nomeW:norm(c["Nome de cliente"]).split(/[^a-z0-9]+/).filter(Boolean),
       mor:norm(mor), morW:norm(mor).split(/[^a-z0-9]+/).filter(Boolean), cp:(mor.match(/\b\d{4}-\d{3}\b/)||[""])[0], tels,
       plc:c.PLC?pqPlc(c.PLC):null, cel:pqDig(c["Célula"])?+pqDig(c["Célula"]):null, celTxt:norm(c["Célula"]),
-      conta:norm(c["Conta de serviço"]), acc:norm(c["Access ID"]), eq:norm(eq), feed:norm((o.feed||[]).map(f=>f&&f.Texto).join(" | ")),
+      conta:norm(c["Conta de serviço"]), acc:norm(c["Access ID"]), eq, eqC:eq.replace(/[^a-z0-9|]/g,""), eqItens, feed:norm((o.feed||[]).map(f=>f&&f.Texto).join(" | ")),
       outros:norm(outros), porta:pqDig(c["N.º porta PLC"])});
   }
   PQ.cache={sig, ots, plcs:null};
@@ -5541,7 +5549,7 @@ function pqTexto(t,r){ // uma palavra contra uma OT → {s, onde}
   if(r.morW.some(w=>w===t)) v(7,"morada"); else if(r.morW.some(w=>w.startsWith(t))) v(6,"morada"); else if(r.mor.includes(t)) v(4,"morada");
   if(t.length>=3&&r.ot.includes(t)) v(9,"OT");
   if(t.length>=3&&(r.conta.includes(t)||r.acc.includes(t))) v(8,"conta / Access ID");
-  if(t.length>=4&&r.eq.includes(t)) v(7,"equipamento");
+  if(t.length>=4&&(r.eq.includes(t)||r.eqC.includes(t.replace(/[^a-z0-9]/g,"")))) v(/\d/.test(t)?10:7,/\d/.test(t)?"nº de série":"equipamento");
   if(r.plc&&t.length>=3&&r.plc.k.toLowerCase().includes(t)) v(7,"PLC");
   if(!b.s&&t.length>=4){ const mx=t.length>=7?2:1;
     if(r.nomeW.some(w=>w.length>=3&&pqLev(t,w.slice(0,Math.max(t.length,w.length)),mx)<=mx)) v(5,"cliente (parecido)");
@@ -5563,10 +5571,27 @@ function pqNumero(n,r){
   if(!b.s&&L>=5&&r.feed.includes(n)) v(2,"Feed");
   return b;
 }
+// nº de série / modelo: procura item a item (equipamentos e materiais de todas as OTs)
+const PQ_EQSTOP=new Set(("serial seriais serie series sn nserie numero n nr no modelo modelos equipamento equipamentos material materiais onde quem qual quais "+
+  "o a os as de do da dos das com tem procura procurar procure mostra mostrar ver diz diga me este esta esse essa e um uma").split(" "));
+const PQ_EQPEDE=/\b(serial|seriais|serie|sn|s\/n|modelo|equipamento|equipamentos|router|box|ont|stb|cartao|sim|powerline|repetidor|extensor|decoder|descodificador|mesh|wifi|ui|hgu|cabo|drop|pto|conector|material|materiais)\b/;
+function pqEquip(txt){
+  const raw=norm(txt).replace(/[“”"'`´?!;]/g," "), C=pqIndice();
+  const toks=raw.split(/\s+/).map(t=>t.replace(/[^a-z0-9]/g,"")).filter(t=>t&&!PQ_EQSTOP.has(t));
+  if(!toks.length) return [];
+  const forte=toks.some(t=>t.length>=4&&/\d/.test(t)&&(/[a-z]/.test(t)||t.length>=6)), pede=PQ_EQPEDE.test(raw);
+  if(!forte&&!pede) return [];
+  const junto=toks.join(""), out=[];
+  for(const r of C.ots) for(const x of r.eqItens||[]){ let s=0;
+    if(x.sc&&x.sc===junto) s=100;
+    else if(x.sc&&junto.length>=4&&x.sc.includes(junto)) s=80+Math.min(15,junto.length);
+    else if(toks.every(t=>x.c.includes(t))) s=x.sc&&toks.some(t=>t.length>=4&&x.sc.includes(t))?70:(pede||!forte?40:0);
+    if(s) out.push({r,x,s}); }
+  out.sort((a,b)=>b.s-a.s||b.r.data.localeCompare(a.r.data)); return out.slice(0,80); }
 function pqProcurar(txt){
-  const I=pqInterpretar(txt), C=pqIndice(), R={I, plcs:[], ots:[]};
+  const I=pqInterpretar(txt), C=pqIndice(), R={I, plcs:[], ots:[], eqs:pqEquip(txt)};
   const temAlgo=I.celula!=null||I.plc||I.ot||I.tel||I.cp||I.de||I.txt.length||I.nums.length||I.fraco.length;
-  if(!temAlgo) return R;
+  if(!temAlgo&&!R.eqs.length) return R;
   // PLCs: só quando a pergunta fala de PLC/célula, ou é só um número curto, ou uma referência
   const soNum=!I.txt.length&&!I.tel&&!I.ot&&!I.cp&&I.nums.length===1&&I.nums[0].length<=5;
   if(I.plc||I.celula!=null||soNum){
@@ -5603,6 +5628,12 @@ function pqProcurar(txt){
     if(s<=0) continue;
     const od=[...onde].filter(Boolean); R.ots.push({r,s,onde:od.filter(x=>!(/\(parecid[oa]\)/.test(x)&&od.includes(x.split(" (")[0])))});
   }
+  // OTs dos equipamentos encontrados (o nº de série pode ter sido lido como data, PLC ou contacto)
+  if(R.eqs.length){ const ja=new Set(R.ots.map(x=>x.r)), top=R.eqs[0].s;
+    for(const e of R.eqs){ if(e.s<top-30) continue; const o=R.ots.find(x=>x.r===e.r);
+      if(o){ o.s+=e.s/5; if(!o.onde.includes("nº de série")&&e.x.sc&&e.s>=70) o.onde.unshift("nº de série"); }
+      else if(!ja.has(e.r)){ ja.add(e.r); R.ots.push({r:e.r,s:e.s/4,onde:[e.s>=70?"nº de série":"equipamento"]}); } }
+    if(top>=80) R.plcs=R.plcs.filter(x=>x.s>=100); }
   R.ots.sort((a,b)=>b.s-a.s||b.r.data.localeCompare(a.r.data)||String(a.r.c["Hora início"]||"").localeCompare(String(b.r.c["Hora início"]||"")));
   return R;
 }
@@ -5639,6 +5670,8 @@ function pqProcurar(txt){
 .pq-vazio{background:var(--surface);border:1px dashed var(--line);border-radius:14px;padding:14px;font-size:14px;color:var(--muted)}
 .pq-sug{display:flex;flex-wrap:wrap;gap:6px}
 .pq-sug button{font:inherit;font-size:13.5px;padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer}
+.pq-eq b{font-size:14.5px}.pq-eq .ac{font-size:11.5px;font-weight:700;padding:1px 8px;border-radius:999px;margin-left:6px;background:var(--surface-2);color:var(--muted)}
+.pq-eq .ac.in{background:var(--accent-soft);color:var(--accent)}.pq-eq .ac.ret{background:#c0392b22;color:var(--bad,#c0392b)}
 .pq-mais{font:inherit;font-size:13.5px;font-weight:700;padding:9px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--accent);cursor:pointer}
 #btnPq{font-size:19px}
 `; document.head.appendChild(st); })();
@@ -5665,6 +5698,11 @@ function pqCartaoPlc(x,topo,certo){ const p=x.p, tem=p.lat!=null;
       :`<button type="button" class="p" data-pqmarcar="${esc(p.nome)}">📡 Marcar PLC</button><button type="button" data-copiar="${esc(p.nome)}">📋 Copiar nome</button>`}</div>
     ${p.ots.length&&topo?`<div class="pq-ots">${p.ots.slice(0,5).map(r=>pqLinhaOT(r)).join("")}${p.ots.length>5?`<div class="pq-lin" style="padding:6px 2px">+ ${p.ots.length-5} OTs mais antigas</div>`:""}</div>`:""}
   </div>`; }
+const pqAcCls=a=>/instal/i.test(a)?"in":/recolh|remo|retir|desinst|devol/i.test(a)?"ret":"";
+function pqLinhaEq(e){ const x=e.x, c=e.r.c;
+  return `<div class="pq-row"><button type="button" class="pq-ot pq-eq" data-pqd="${esc(e.r.data)}" data-pqo="${esc(e.r.o.id)}"><b>${x.k==="ns"?"🧰":"📦"} ${esc(x.nome||"(sem nome)")}</b>${x.acao?`<span class="ac ${pqAcCls(x.acao)}">${esc(x.acao)}</span>`:""}
+    <small>${x.serie?`S/N <span class="mono">${esc(x.serie)}</span> · `:x.cod?`${esc(x.cod)}${x.qt?" × "+esc(x.qt):""} · `:""}${esc(c["Nome de cliente"]||"(sem nome)")} · ${pqDH(e.r.data)} · OT <span class="mono">${esc(c["Nº OT"]||"—")}</span></small></button>
+    ${x.serie?`<a role="button" tabindex="0" data-copiar="${esc(x.serie)}" aria-label="Copiar nº de série">📋</a>`:""}</div>`; }
 function pqLinhaLista(x){ const c=x.r.c, pc=plcCliente(c), tel=x.r.tels[0], mor=c["Morada Completa"]||c.Morada||"";
   const nav=pc.cli?pqWaze(pc.cli[0],pc.cli[1]):(mor?`https://waze.com/ul?q=${encodeURIComponent(mor)}&navigate=yes`:"");
   return `<div class="pq-row">${pqLinhaOT(x.r,x.onde)}${tel?`<a href="tel:${tel}" aria-label="Ligar ao cliente">📞</a>`:""}${nav?`<a href="${nav}" target="_blank" rel="noopener" aria-label="Ir com o Waze">🚗</a>`:""}</div>`; }
@@ -5678,6 +5716,10 @@ function pqDesenhar(){
     return; }
   const R=pqProcurar(q), I=R.I, h=[];
   h.push(`<div class="pq-ent">Entendi:${I.chips.length?I.chips.map(c=>`<span>${esc(c)}</span>`).join(""):`<span>“${esc(q)}”</span>`}</div>`);
+  if(R.eqs.length){ const n=R.eqs.length, so=R.eqs[0].s>=80?R.eqs.filter(e=>e.s>=R.eqs[0].s-15):R.eqs;
+    const ins=so.filter(e=>pqAcCls(e.x.acao)==="in").length, ret=so.filter(e=>pqAcCls(e.x.acao)==="ret").length;
+    h.push(`<div class="pq-tit">📦 ${R.eqs[0].s>=80?"Nº de série encontrado":"Equipamentos"} (${so.length}${ins||ret?` · ${ins} instalado${ins===1?"":"s"} · ${ret} retirado${ret===1?"":"s"}`:""})</div><div class="pq-lista">${so.slice(0,PQ.lim||25).map(pqLinhaEq).join("")}</div>`);
+    if(so.length>(PQ.lim||25)) h.push(`<button type="button" class="pq-mais" data-pqmais="1">Ver mais ${so.length-(PQ.lim||25)}</button>`); }
   if(R.plcs.length){
     const top=R.plcs[0], claro=top.s>=85&&(R.plcs.length===1||R.plcs[1].s<top.s);
     if(claro||R.plcs.length===1){ h.push(`<div class="pq-tit">PLC</div>`); h.push(pqCartaoPlc(top,true,claro));
@@ -5685,14 +5727,15 @@ function pqDesenhar(){
     else { h.push(`<div class="pq-tit">Há ${R.plcs.length} PLCs com esse número — acrescente a célula para ir direto (ex.: célula 3 plc 71)</div>`);
       h.push(R.plcs.map(x=>pqCartaoPlc(x,false)).join("")); }
   }
-  const mostrar=R.plcs.length?R.ots.filter(x=>!(R.plcs[0].p.ots.includes(x.r))):R.ots;
+  const jaEq=new Set(R.eqs.length&&R.eqs[0].s>=80?R.eqs.filter(e=>e.s>=R.eqs[0].s-15).map(e=>e.r):[]);
+  const mostrar=(R.plcs.length?R.ots.filter(x=>!(R.plcs[0].p.ots.includes(x.r))):R.ots).filter(x=>!jaEq.has(x.r));
   if(mostrar.length){
     const topS=mostrar[0].s, ex=mostrar.filter(x=>x.s>=topS*0.7), par=mostrar.filter(x=>x.s<topS*0.7);
     h.push(`<div class="pq-tit">${R.plcs.length?"OTs relacionadas":"OTs"} (${mostrar.length})</div><div class="pq-lista">${ex.slice(0,PQ.lim||25).map(pqLinhaLista).join("")}</div>`);
     if(ex.length>(PQ.lim||25)) h.push(`<button type="button" class="pq-mais" data-pqmais="1">Ver mais ${ex.length-(PQ.lim||25)}</button>`);
     if(par.length) h.push(`<div class="pq-tit">Parecidos, se não for nenhum dos de cima</div><div class="pq-lista">${par.slice(0,10).map(pqLinhaLista).join("")}</div>`);
   }
-  if(!R.plcs.length&&!mostrar.length){
+  if(!R.plcs.length&&!mostrar.length&&!R.eqs.length){
     h.push(`<div class="pq-vazio"><b>Não encontrei nada com isso.</b><br>Experimente só o fim do número (ex.: <i>071</i>), só um nome (<i>costa</i>) ou os últimos dígitos do contacto. ${DIAS.length?`Procurei em ${DIAS.reduce((n,d)=>n+(d.ots||[]).length,0)} OTs de ${DIAS.length} dias.`:"Ainda não há OTs carregadas nesta Consulta."}</div>`);
     if(I.plc||I.celula!=null) h.push(`<div class="pq-acs"><button type="button" class="p" data-pqmarcar="">📡 Marcar um PLC novo</button></div>`);
   }
@@ -5865,6 +5908,15 @@ function nucFrase(R){
   const loc=p=>{ const l=p.ots.map(r=>nucLoc(r.c["Morada Completa"]||r.c.Morada)).find(Boolean); return l?nucTit(l):""; };
   const cel=p=>{ const c=[...p.cels]; return c.length?`célula ${c.join(", ")}`:(p.cel!=null?`célula ${p.cel}`:""); };
   const otTxt=r=>`${nucTit(r.c["Nome de cliente"]||"cliente sem nome")}, ${pqDH(r.data)}${r.c["Hora início"]?" às "+r.c["Hora início"]:""}`;
+  // nº de série / modelo de equipamento
+  const E=R.eqs||[];
+  if(E.length&&(E[0].s>=70||!p0)){ const top=E[0], ac=a=>String(a||"").toLowerCase(), cli=r=>nucTit(r.c["Nome de cliente"]||"cliente sem nome"), lc=r=>{ const l=nucLoc(r.c["Morada Completa"]||r.c.Morada); return l?", "+nucTit(l):""; };
+    if(top.s>=80){ const mesmos=E.filter(e=>e.s>=top.s-15), x=top.x;
+      let t=`O nº de série ${x.serie} é ${x.nome||"um equipamento"}${x.acao?" — "+ac(x.acao):""} em ${pqDH(top.r.data)}, na OT ${top.r.c["Nº OT"]||"?"} de ${cli(top.r)}${lc(top.r)}.`;
+      if(mesmos.length>1) t+=` Aparece em mais ${mesmos.length-1} registo${mesmos.length>2?"s":""}: `+mesmos.slice(1,4).map(e=>`${ac(e.x.acao)||"sem ação"} ${pqDH(e.r.data)} (${cli(e.r)})`).join("; ")+".";
+      return {t, tipo:"eq", e:top}; }
+    const ins=E.filter(e=>/instal/i.test(e.x.acao)).length, ret=E.filter(e=>/recolh|remo|retir|desinst|devol/i.test(e.x.acao)).length, ots=new Set(E.map(e=>e.r)).size, u=E[0];
+    return {t:`Encontrei ${E.length} equipamento${E.length>1?"s":""} assim em ${ots} OT${ots>1?"s":""}${ins||ret?`: ${ins} instalado${ins===1?"":"s"} e ${ret} retirado${ret===1?"":"s"}`:""}. O mais recente: ${u.x.nome}${u.x.serie?", nº de série "+u.x.serie:""}, ${pqDH(u.r.data)}, ${cli(u.r)}.`, tipo:"eq", e:u}; }
   if(p0&&(p0.s>=85&&(R.plcs.length===1||R.plcs[1].s<p0.s))){ const p=p0.p, l=loc(p), ce=cel(p);
     let t=`O ${p.nome} `+(p.lat!=null?`fica ${l?"em "+l:"nas coordenadas "+p.lat.toFixed(5)+", "+p.lng.toFixed(5)}${ce?" ("+ce+")":""}${aqui(p)}.`:`não tem coordenadas guardadas${l?"; as OTs dele são em "+l:""}. Pode marcá-lo quando lá passar.`);
     if(p.nota) t+=` Nota: ${p.nota}.`;
@@ -5888,6 +5940,8 @@ function nucBotoes(F,R){
     b.push(`<button type="button" class="p" data-nabrir="${esc(r.data)}|${esc(r.o.id)}">📋 Abrir OT</button>`);
     if(r.tels[0]) b.push(`<a href="tel:${r.tels[0]}">📞 Ligar</a>`);
     if(pc.cli||mor) b.push(`<a href="${pc.cli?pqWaze(pc.cli[0],pc.cli[1]):"https://waze.com/ul?q="+encodeURIComponent(mor)+"&navigate=yes"}" target="_blank" rel="noopener">🚗 Waze</a>`); }
+  if(F.tipo==="eq"){ const r=F.e.r; b.push(`<button type="button" class="p" data-nabrir="${esc(r.data)}|${esc(r.o.id)}">📋 Abrir OT</button>`);
+    if(F.e.x.serie) b.push(`<button type="button" data-copiar="${esc(F.e.x.serie)}">📋 Copiar nº de série</button>`); }
   if(F.tipo==="plcs") return R.plcs.slice(0,6).map(x=>`<button type="button" class="nuc-op" data-nplc="${esc(x.p.k)}"><b>📡 ${esc(x.p.nome)}</b><small>${esc([[...x.p.cels].length?"célula "+[...x.p.cels].join(", "):"",x.p.ots.length+" OTs",x.p.lat==null?"sem coordenadas":""].filter(Boolean).join(" · "))}</small></button>`).join("");
   if(F.tipo==="ots") b.push(...R.ots.slice(0,3).map(x=>`<button type="button" data-nabrir="${esc(x.r.data)}|${esc(x.r.o.id)}">${esc(nucTit(x.r.c["Nome de cliente"]||x.r.c["Nº OT"]||"OT"))}</button>`));
   if(F.tipo!=="nada") b.push(`<button type="button" data-nlista="1">≡ Ver tudo</button>`);
@@ -5898,7 +5952,7 @@ function nucPerguntar(q,porVoz){
   NUC.estado="A PROCURAR"; nucEstado(); $("#nucOla").style.opacity=".25";
   setTimeout(()=>{
     const R=pqProcurar(q); NUC.R=R; const F=nucFrase(R);
-    const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="ot"?[nucNoCli(F.r),F.r.plc&&NUC.nos.find(n=>n.tipo==="plc"&&n.plc.k===F.r.plc.k)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
+    const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="eq"?(R.eqs||[]).slice(0,12).map(e=>nucNoCli(e.r)):F.tipo==="ot"?[nucNoCli(F.r),F.r.plc&&NUC.nos.find(n=>n.tipo==="plc"&&n.plc.k===F.r.plc.k)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
     nucFocar(alvo.filter(Boolean));
     const box=$("#nucResp"); box.hidden=false;
     box.innerHTML=`<div class="k"><span>RESPOSTA · ${esc(R.I.chips.join(" · ")||q)}</span><button type="button" data-nfechar="1" aria-label="Fechar resposta">✕</button></div><div class="t">${esc(F.t)}</div>${nucBotoes(F,R)}`;
@@ -6113,6 +6167,7 @@ function convContexto(){
 // ----------------------------------------------------------- decidir: robô local ou Claude
 function convDireta(q,R,seguimento){ const I=R?.I; if(!I) return false; const n=norm(q);
   if(IA_ANALISE_C.test(n)) return false;
+  if(R.eqs&&R.eqs.length&&(R.eqs[0].s>=70||/\b(serial|serie|s\/?n|modelo)\b/.test(n))) return true;   // nº de série / modelo
   if(I.plc||I.tel||I.ot||I.cp||I.celula!=null) return true;
   const curta=R.ots.length&&!I.de&&I.txt.length&&I.txt.length<=3&&!I.nums.length&&n.split(/\s+/).length<=4;
   if(curta&&R.ots[0].onde.some(x=>/^cliente/.test(x))) return true;                      // "maria silva"
@@ -6127,7 +6182,7 @@ async function convPerguntar(q,porVoz,profundo){
   let R=null; try{ R=pqProcurar(q); }catch(_){ }
   const seguimento=Date.now()-CONV.ultimoIA<180000&&q.split(/\s+/).length<=6;
   if(!profundo&&(convDireta(q,R,seguimento)||navigator.onLine===false)){
-    const F=nucFrase(R); const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="ot"?[nucNoCli(F.r)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
+    const F=nucFrase(R); const alvo=F.tipo==="plc"?[nucNoPlc(F.p),...F.p.ots.slice(0,6).map(nucNoCli)]:F.tipo==="plcs"?R.plcs.slice(0,6).map(x=>nucNoPlc(x.p)):F.tipo==="eq"?(R.eqs||[]).slice(0,12).map(e=>nucNoCli(e.r)):F.tipo==="ot"?[nucNoCli(F.r)]:R.ots.slice(0,12).map(x=>nucNoCli(x.r));
     nucFocar(alvo.filter(Boolean));
     const m=convPor({quem:"c",texto:F.t+(navigator.onLine===false&&!convDireta(q,R)?" (Estou sem rede: para análises preciso de internet.)":""),extra:nucBotoes(F,R),sugestoes:[]});
     convSom("resp"); convFalar(m.texto,()=>convDepois(porVoz)); return;
