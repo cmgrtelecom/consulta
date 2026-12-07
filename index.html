@@ -1931,8 +1931,13 @@ const reinMotivo=m=>{ const t=norm(m||""); if(!t||/sem motivo/.test(t)) return "
   if(/ausente|comparecer/.test(t)) return "cliente ausente"; return String(m).split("/")[0].trim().toLowerCase(); };
 const reinTexto=o=>[...(o.feed||[]).map(f=>f.Texto||""), o.rel?.evidencia||"", o.campos?.["Motivo de suspensão"]||"", o.campos?.Observações||""].join(" \n ");
 const REIN_2TEC=/\b(2|dois)\s*t[eé]c/i, REIN_REAG=/reagend/i;
+const REIN_IDS=new WeakMap(); let REIN_N=0;
+const reinId=x=>{ if(!x||typeof x!=="object") return 0; let n=REIN_IDS.get(x); if(!n){ n=++REIN_N; REIN_IDS.set(x,n); } return n; };
 function reinCalcular(){
-  const sig=DIAS.map(d=>d.data+":"+(d.ots||[]).length+":"+(d._atualizado||"")+(d.tel?.hora||"")).join("|");
+  // 07/12/2026: a assinatura inclui a identidade de cada dia e de cada OT. Antes, quando os dados eram recarregados
+  // (sincronização em segundo plano, cópia offline) com o mesmo nº de OTs, ficava o mapa antigo, ligado a objetos
+  // que já não existiam, e as etiquetas de reincidência desapareciam todas.
+  const sig=DIAS.map(d=>d.data+":"+reinId(d)+":"+(d.ots||[]).map(reinId).join(",")+":"+(d._atualizado||"")+(d.tel?.hora||"")).join("|");
   if(sig===REIN_CACHE.sig) return REIN_CACHE.mapa;
   const idx=new Map(), mapa=new Map();
   for(const d of DIAS) for(const o of d.ots||[]) for(const k of reinChaves(o.campos||{})){ if(!idx.has(k)) idx.set(k,[]); idx.get(k).push({d,o}); }
@@ -2365,7 +2370,7 @@ async function plcmGravar(){
 const FEED_PLC_RE=/([A-Z]{2,4}-[A-Z0-9]+(?:-[A-Z0-9]+)+)\s*\(\s*(\d+)\s*m\s*\)\s*:\s*https?:\/\/(?:www\.)?google\.[a-z.]+\/maps\/place\/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/gi;
 let FEED_PLC_CACHE={sig:"",mapa:new Map()};
 function feedPlcs(){
-  const sig=(DIAS||[]).length+"|"+(DIAS||[]).reduce((n,d)=>n+(d.ots||[]).length,0)+"|"+((DIAS||[])[0]?.data||"");
+  const sig=(DIAS||[]).map(d=>d.data+":"+(d.ots||[]).map(reinId).join(",")).join("|");
   if(FEED_PLC_CACHE.sig===sig) return FEED_PLC_CACHE.mapa;
   const m=new Map();
   for(const d of DIAS||[]) for(const o of d.ots||[]) for(const f of o.feed||[]){
@@ -5495,7 +5500,8 @@ function pqEqItens(o){
   return out; }
 // --------------------------------------------------------------- 2) índice (refeito só quando os dados mudam)
 function pqIndice(){
-  const sig=(DIAS||[]).length+"|"+(DIAS||[]).reduce((n,d)=>n+(d.ots||[]).length,0)+"|"+((DIAS||[])[0]?.data||"")+"|"+(PLCM?.lista?.length||0);
+  // identidade de cada OT (reinId): dados recarregados com o mesmo nº de OTs também refazem o índice (estado, nºs de série…)
+  const sig=(DIAS||[]).map(d=>d.data+":"+(d.ots||[]).map(reinId).join(",")).join("|")+"|"+(PLCM?.lista?.length||0);
   if(PQ.cache.sig===sig) return PQ.cache;
   const ots=[];
   for(const d of DIAS||[]) for(const o of d.ots||[]){ const c=o.campos||{};
