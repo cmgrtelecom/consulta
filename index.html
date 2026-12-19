@@ -2658,7 +2658,7 @@ function desenharFicha(){
     h+=acoesOT(d,o,loc);
     if(!realizada(o)||r.reagendada) h+=`<div class="bloco"><h4>Improdutividade</h4><dl><dt>Motivo</dt><dd>${esc(r.motivo||"—")}</dd>${r.reagendada?`<dt>Reagendada para</dt><dd>${esc(r.reagendada)}</dd>`:""}</dl></div>`;
     h+=`<div class="bloco"><h4>Agendamento prévio</h4><dl><dt>Situação</dt><dd>${esc(r.agendamento||"—")}</dd><dt>Evidência</dt><dd>${esc(r.evidencia||"—")}</dd>${r.km_estrada!=null?`<dt>Desde a OT anterior</dt><dd>${r.km_estrada} km · ≈${fMin(r.min_conducao)} de condução</dd>`:""}</dl></div>`;
-    { const pc=plcCliente(c); if(pc.dist&&!c["Distância PLC–cliente"]) c["Distância PLC–cliente"]=pc.dist; }
+    { const pc=plcCliente(c); if(pc.dist&&(!c["Distância PLC–cliente"]||(typeof plcClienteFS==="function"&&plcClienteFS(c).cli))) c["Distância PLC–cliente"]=pc.dist; }
     if(!c["Coordenadas cliente"]&&c.Latitude&&c.Longitude){ const f=v=>String(+parseFloat(String(v).replace(",",".")).toFixed(6)); c["Coordenadas cliente"]=f(c.Latitude)+", "+f(c.Longitude); }
     h+=`<div class="bloco"><h4>Detalhes da OT</h4><dl>`+CAMPOS.filter(k=>c[k]).map(k=>{ const prot=PROTEGIDOS.has(k);
       return `<dt>${esc(k)}</dt><dd>${prot?(PWL.n.has(c["Nº OT"])?`<span class="mono pwval">******</span><button class="pwver" type="button" data-pwn="${esc(c["Nº OT"])}" title="Ver com a impressão digital ou o PIN deste telemóvel">👁 Ver</button>`:`<span class="mono">******</span> <span style="font-size:12px;color:var(--muted)">🔒 só no PC</span>`):`<span class="${MONO.has(k)?"mono":""}">${esc(c[k])}</span>${COPIAVEIS.has(k)?`<button class="copiar" data-v="${esc(c[k])}">Copiar</button>`:""}`}</dd>`; }).join("")+`</dl></div>`;
@@ -6438,6 +6438,21 @@ document.addEventListener("click",e=>{
 .plcg-b button,.plcg-av button,.tr-plcpop .plcg-rm{padding:4px 9px;font-size:12.5px}
 .plcg-rm{color:#b42318!important;border-color:#f1b5ae!important}`; document.head.appendChild(st); }
 
+// ---- 19/12/2026 (v51): correções depois do caso "Lucia Vieira da Cunha"
+// a) referência escrita de outra forma ("YFL09-155" / "PLC-YFL09-155" / com espaços) também casa com a OT
+const plcgChave=s=>plcmNorm(s).replace(/^PLC[\s\-_]*/,"").replace(/[^A-Z0-9]/g,"");
+{ const _ap=plcmAplicar; plcmAplicar=function(){ const r=_ap.apply(this,arguments);
+  if(!PLCM.lista.length) return r;
+  const solta=new Map(); for(const m of PLCM.lista) solta.set(plcgChave(m.plc),m);
+  for(const d of DIAS||[]) for(const o of d.ots||[]){ const c=o.campos; if(!c||!c.PLC) continue;
+    let m=PLCM.mapa.get(plcmNorm(c.PLC));
+    if(!m){ m=solta.get(plcgChave(c.PLC)); if(m){ if(!o.plcManual&&plcClienteFS(c).plc) o.plcFS=[c["Latitude PLC"],c["Longitude PLC"]]; c["Latitude PLC"]=String(m.lat); c["Longitude PLC"]=String(m.lng); o.plcManual=true; } }
+    // b) a distância PLC–cliente da ficha acompanha a posição (a do PC pode ser de antes da correção)
+    if(o.plcManual){ const pc=plcClienteFS(c); if(pc.plc&&pc.cli) c["Distância PLC–cliente"]=pc.dist; }
+  }
+  return r; }; }
+// c) depois de guardar ou remover, a ficha aberta e as listas são redesenhadas logo
+{ const _g2=plcmGravar; plcmGravar=async function(){ const r=await _g2.apply(this,arguments); try{ render(); }catch(_){ } return r; }; }
 // <<< MODULOS CACTUS (fim)
 $("#btnSair").onclick=async()=>{
   $("#menu3Pop").hidden=true;
