@@ -1,7 +1,7 @@
 // CR Telecom Consulta — service worker (permite instalar como app e receber notificações da pré-venda).
 // Página: rede com tempo máximo (3,5 s) e, se a rede for fraca ou não houver, abre logo a cópia guardada.
 // Bibliotecas (Leaflet…) e mosaicos dos mapas já vistos ficam guardados para funcionar sem rede. Dados: ver offline.js na página.
-const CACHE = "cr-consulta-v52";
+const CACHE = "cr-consulta-v53";
 const MAPAS = "cr-mapas-v1", MAPAS_MAX = 2500;
 const LIBS = "cr-libs-v1";   // bibliotecas numa cache própria: antes apagavam-se a cada versão nova e, sem rede, os mapas não abriam
 const LIBS_URL = ["https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js", "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"];

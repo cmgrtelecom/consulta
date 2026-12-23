@@ -3526,12 +3526,15 @@ async function pwlDesbloquear(){
   if(!window.PublicKeyCredential||!navigator.credentials) throw new Error("Este navegador não permite desbloquear com a impressão digital ou o PIN.");
   const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
   let id=await pwlGet("cfg","cred");
-  if(!id){   // 1.ª vez neste telemóvel: regista o desbloqueio do aparelho (impressão digital / PIN / padrão)
+  if(!id||PWL.refazer){   // 1.ª vez neste telemóvel (ou a chave deixou de existir no Android — 23/12/2026): regista o desbloqueio do aparelho (impressão digital / PIN / padrão)
     const c=await navigator.credentials.create({publicKey:{rp:{name:"CR Telecom Consulta"},user:{id:rnd(16),name:"cr-tecnico",displayName:"Técnico CR Telecom"},
       challenge:rnd(32),pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],timeout:60000,attestation:"none",
-      authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required",residentKey:"discouraged"}}});
-    await pwlPut("cfg","cred",new Uint8Array(c.rawId)); PWL.aberto=Date.now(); return; }
-  const a=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:"public-key",id}],userVerification:"required",timeout:60000}});
+      authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required",residentKey:"preferred"}}});
+    const ad=c.response.getAuthenticatorData?new Uint8Array(c.response.getAuthenticatorData()):null;
+    if(!ad||!(ad[32]&4)) throw new Error("O telemóvel não confirmou a impressão digital / PIN.");   // registar também exige a impressão digital / PIN
+    await pwlPut("cfg","cred",new Uint8Array(c.rawId)); PWL.refazer=false; PWL.aberto=Date.now(); return; }
+  let a; try{ a=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:"public-key",id,transports:["internal"]}],userVerification:"required",timeout:60000}}); }
+  catch(e){ PWL.refazer=true; throw e; }   // cancelado ou chave inexistente (o navegador não distingue): o toque seguinte regista de novo
   if(!(new Uint8Array(a.response.authenticatorData)[32]&4)) throw new Error("O telemóvel não confirmou a impressão digital / PIN.");
   PWL.aberto=Date.now(); }
 async function pwlVer(n){ const v=await pwlGet("pw",n); if(!v) throw new Error("Esta password não foi lida neste telemóvel.");
@@ -3545,7 +3548,8 @@ document.addEventListener("click",async e=>{ const b=e.target.closest("[data-pwn
     let cp=b.nextElementSibling; if(!cp||!cp.classList.contains("pwcp")){ cp=document.createElement("button"); cp.className="copiar pwcp"; cp.textContent="Copiar"; b.after(cp); }
     cp.hidden=false; cp.onclick=async ev=>{ ev.stopPropagation(); try{ await navigator.clipboard.writeText(pw); toast("Password copiada"); }catch(_){ toast("Não consegui copiar"); } };
     clearTimeout(b._t); b._t=setTimeout(()=>{ alvo.textContent="******"; delete b.dataset.vis; b.textContent="👁 Ver"; cp.hidden=true; },PWL.MOSTRA_MS);
-  }catch(err){ toast(err?.name==="NotAllowedError"?"Desbloqueio cancelado":(err?.message||"Não consegui desbloquear")); }
+  }catch(err){ if(PWL.refazer) b.textContent="🔑 Registar desbloqueio";
+    toast(PWL.refazer?"Não desbloqueou. Se o telemóvel diz que não há chave, toque em “Registar desbloqueio” e confirme com a impressão digital ou o PIN":err?.name==="NotAllowedError"?"Desbloqueio cancelado":(err?.message||"Não consegui desbloquear")); }
   finally{ b.disabled=false; } },true);
 pwlListar().then(()=>{ try{ if(PWL.n.size&&typeof ABERTA!=="undefined"&&ABERTA&&TAB==="det") desenharFicha(); }catch(_){ } });
 async function cifrarPw(ots){
