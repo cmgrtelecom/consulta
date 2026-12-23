@@ -6213,16 +6213,17 @@ function convResumo(){
   if(!d||!(d.ots||[]).length) return {texto:`${ola} Ainda não tenho OTs de hoje na Consulta. Quando a agenda chegar, faço-te o resumo. Entretanto, em que posso ajudar?`, sugestoes:["Como correu a semana?","Resumo deste mês","OTs de ontem"]};
   const ots=[...d.ots].sort((a,b)=>String(a.campos["Hora início"]||"99").localeCompare(String(b.campos["Hora início"]||"99")));
   const ok=ots.filter(realizada).length, agora=new Date().toTimeString().slice(0,5);
-  const prox=ots.find(o=>!realizada(o)&&String(o.campos["Hora início"]||"99")>=agora)||ots.find(o=>!realizada(o));
+  const porFazer=o=>!o.saiu&&!realizada(o)&&!/n[aã]o realizada|cancel|devolv|anulad|suspens/i.test(o.campos.Estado||"");   // uma OT "Não realizada" já está fechada
+  const prox=ots.find(o=>porFazer(o)&&String(o.campos["Hora início"]||"99")>=agora)||ots.find(porFazer);
   const semPlc=ots.filter(o=>o.campos.PLC&&!plcCliente(o.campos).plc).length;
-  let pol=0; try{ pol=ots.filter(o=>!realizada(o)&&polPrecisa(o)).length; }catch(_){ }
+  let pol=0; try{ pol=ots.filter(o=>porFazer(o)&&polPrecisa(o)).length; }catch(_){ }
   let t=`${ola} Hoje tens ${ots.length} OT${ots.length>1?"s":""}`+(ok?`, ${ok} já realizada${ok>1?"s":""}.`:".");
   if(prox){ const c=prox.campos, loc=nucTit(nucLoc(c["Morada Completa"]||c.Morada)); t+=` A próxima é ${c["Hora início"]?"às "+c["Hora início"].replace(/^0/,"").replace(":00","h").replace(":","h"):"sem hora marcada"}${loc?" em "+loc:""}${c["Tipo de OT"]?", "+String(c["Tipo de OT"]).toLowerCase():""}.`; }
   else t+=" Não há mais nenhuma por fazer — bom trabalho.";
   if(semPlc) t+=` ${semPlc} PLC${semPlc>1?"s":""} sem coordenadas.`;
   if(pol) t+=` Atenção: ${pol} junto a estrada com policiamento.`;
   const acoes=[]; if(prox){ const r=convRef(d,prox); acoes.push({tipo:"waze",ref:r,rotulo:"🚗 Ir para a próxima"},{tipo:"abrir_ot",ref:r,rotulo:"📋 Abrir a OT"}); }
-  if(ots.filter(o=>!realizada(o)).length>1) acoes.push({tipo:"rota_dia",rotulo:"🗺️ Rota do dia"});
+  if(ots.filter(porFazer).length>1) acoes.push({tipo:"rota_dia",rotulo:"🗺️ Rota do dia"});
   return {texto:t, acoes, sugestoes:["Quanto falta para a meta?","Como correu ontem?"]};
 }
 // ----------------------------------------------------------- referências anónimas #n → OT (só o telemóvel sabe)
