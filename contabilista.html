@@ -84,7 +84,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 <script>
 const sb = supabase.createClient("https://bkgcidryvwafdbiagata.supabase.co", "sb_publishable_H1EabITuWmtxVq9U0ddx6Q_D2MpwMYb");
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const eur = v => v==null ? "—" : Number(v).toLocaleString("pt-PT",{minimumFractionDigits:2,maximumFractionDigits:2})+" €";
 const MES = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
 const nomeMes = m => MES[+m.slice(5,7)-1]+" "+m.slice(0,4);

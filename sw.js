@@ -1,12 +1,16 @@
 // CR Telecom Consulta — service worker (permite instalar como app e receber notificações da pré-venda).
 // Página: rede com tempo máximo (3,5 s) e, se a rede for fraca ou não houver, abre logo a cópia guardada.
 // Bibliotecas (Leaflet…) e mosaicos dos mapas já vistos ficam guardados para funcionar sem rede. Dados: ver offline.js na página.
-const CACHE = "cr-consulta-v51";
+const CACHE = "cr-consulta-v52";
 const MAPAS = "cr-mapas-v1", MAPAS_MAX = 2500;
+const LIBS = "cr-libs-v1";   // bibliotecas numa cache própria: antes apagavam-se a cada versão nova e, sem rede, os mapas não abriam
+const LIBS_URL = ["https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js", "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"];
+const guardarLibs = () => caches.open(LIBS).then((c) => Promise.allSettled(LIBS_URL.map((x) => c.match(x).then((m) => m || c.add(x)))));
 const BASE = ["./", "./index.html", "./manifest.webmanifest?v=2", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE && k !== MAPAS).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE && k !== MAPAS && k !== LIBS).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  guardarLibs().catch(() => {});
 });
 const TEMPO = 3500;
 function comTempo(p, ms) { return new Promise((ok, ko) => { const t = setTimeout(() => ko(new Error("tempo")), ms); p.then((r) => { clearTimeout(t); ok(r); }, (e) => { clearTimeout(t); ko(e); }); }); }
@@ -17,7 +21,7 @@ self.addEventListener("fetch", (e) => {
   const r = e.request; if (r.method !== "GET") return;
   const u = new URL(r.url);
   if (ehMapa(u) || ehLib(u)) {   // cópia primeiro (mosaicos e bibliotecas não mudam); se não houver, rede e guarda
-    e.respondWith(caches.open(ehMapa(u) ? MAPAS : CACHE).then((c) => c.match(r).then((m) => m || fetch(r).then((resp) => {
+    e.respondWith(caches.open(ehMapa(u) ? MAPAS : LIBS).then((c) => c.match(r).then((m) => m || fetch(r).then((resp) => {
       if (resp.ok || resp.type === "opaque") { c.put(r, resp.clone()); if (ehMapa(u) && Math.random() < 0.05) aparar(); }
       return resp; }))));
     return;

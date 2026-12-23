@@ -860,7 +860,7 @@ body:not(.v-zz):not(.v-zy) .busca.tr-busca,body:not(.v-zz):not(.v-zy) .busca.pv-
 
 <script>
 const $=s=>document.querySelector(s);
-const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s??"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
 const DIAS_SEM=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
 const MESES=["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
@@ -912,8 +912,14 @@ function fundirTelemovel(pc, ag){
   if(!tAG||!(ag.ots||[]).length) return;
   if(tAG<=tPC){   // recolha do telemóvel mais antiga que a do PC: não manda, mas preenche os campos que o PC tem vazios (ex.: coordenadas do cliente)
     const k2=o=>String(o.campos?.["Nº OT"]||"").toUpperCase(), porN2={}; for(const o of pc.ots) porN2[k2(o)]=o;
-    for(const a of ag.ots){ const o=porN2[k2(a)]; if(!o) continue;
-      for(const [c,v] of Object.entries(a.campos||{})) if(v&&!o.campos[c]&&!PROTEGIDOS.has(c)&&!/^\*+$/.test(v)) o.campos[c]=v; }
+    // 23/12/2026: o PC pode voltar a enviar um dia (ex.: PLC corrigido) sem ter lido o telemóvel. Uma OT executada no telemóvel nunca se esconde.
+    const exec=/realizada|validada/i, fechada=/realizada|validada|cancel|devolv|anulad|suspens/i; let mexeu=0;
+    for(const a of ag.ots){ const o=porN2[k2(a)], est=a.campos?.Estado||"";
+      if(!o){ if(k2(a)&&exec.test(est)){ pc.ots.push({id:a.id||("t_"+k2(a)), rapida:true, nova:true, campos:{...a.campos}, equip:a.equip||[], naoser:a.naoser||[], feed:a.feed||[], completa:a.completa, equip_v:a.equip_v, equip_total:a.equip_total, naoser_total:a.naoser_total}); mexeu++; } continue; }
+      for(const [c,v] of Object.entries(a.campos||{})) if(v&&!o.campos[c]&&!PROTEGIDOS.has(c)&&!/^\*+$/.test(v)) o.campos[c]=v;
+      if(exec.test(est)&&!fechada.test(o.campos.Estado||"")){ for(const c of ["Estado","Hora início","Hora fim"]) if(a.campos[c]) o.campos[c]=a.campos[c]; mexeu++; }
+      if(a.completa) for(const x of ["equip","naoser","feed"]) if(!(o[x]||[]).length&&(a[x]||[]).length){ o[x]=a[x]; if(x==="equip"&&a.equip_v!=null) o.equip_v=a.equip_v; mexeu++; } }
+    if(mexeu){ pc.ots.sort((x,y)=>(x.campos["Hora início"]||"99").localeCompare(y.campos["Hora início"]||"99")); relRapido(pc); }
     return; }
   const hora=new Date(tAG).toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"}), k=o=>String(o.campos?.["Nº OT"]||"").toUpperCase();
   const porN={}; for(const o of pc.ots) porN[k(o)]=o;
@@ -993,15 +999,16 @@ function relRapido(dia){
     google_maps:paragens.length>1?"https://www.google.com/maps/dir/"+paragens.join("/"):""};
 }
 const GEO_MEM={};
-function geoCache(cp,v){ const k="cr_geo_"+cp; if(v!==undefined){ GEO_MEM[cp]=v; try{ localStorage.setItem(k,JSON.stringify(v)); }catch(_){} return v; }
+// 23/12/2026: chamava-se geoCache, o mesmo nome da cache do módulo das moradas (v45); a segunda apagava esta e os km estimados davam NaN
+function geoCacheCP(cp,v){ const k="cr_geo_"+cp; if(v!==undefined){ GEO_MEM[cp]=v; try{ localStorage.setItem(k,JSON.stringify(v)); }catch(_){} return v; }
   if(cp in GEO_MEM) return GEO_MEM[cp]; try{ const x=localStorage.getItem(k); if(x) return (GEO_MEM[cp]=JSON.parse(x)); }catch(_){} return undefined; }
 let GEO_FILA=Promise.resolve();
 function geoCP(cp){   // Nominatim (OpenStreetMap): 1 pedido por segundo, resultados guardados neste telemóvel
-  const c=geoCache(cp); if(c!==undefined) return Promise.resolve(c);
-  GEO_FILA=GEO_FILA.then(async()=>{ const c2=geoCache(cp); if(c2!==undefined) return c2;
+  const c=geoCacheCP(cp); if(c!==undefined) return Promise.resolve(c);
+  GEO_FILA=GEO_FILA.then(async()=>{ const c2=geoCacheCP(cp); if(c2!==undefined) return c2;
     await new Promise(r=>setTimeout(r,1100));
     try{ const r=await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=pt&limit=1&postalcode=${encodeURIComponent(cp)}`,{headers:{Accept:"application/json"}});
-      const j=await r.json(); return geoCache(cp, j&&j[0]?[+j[0].lat,+j[0].lon]:null);
+      const j=await r.json(); return geoCacheCP(cp, j&&j[0]?[+j[0].lat,+j[0].lon]:null);
     }catch(_){ return null; } });
   return GEO_FILA;
 }
@@ -1168,11 +1175,15 @@ async function lerAgendaTexto(texto){
       (dias[o.data]=dias[o.data]||[]).push(ant&&ant.completa?{...ant, campos:{...ant.campos, ...Object.fromEntries(Object.entries(c).filter(([k,v])=>v))}}   // nova recolha: estado e horas da Agenda atualizam
         :{id:"r_"+o.data.replace(/-/g,"")+"_"+(c["Hora início"]||"").replace(":","")+"_"+(c["Nº OT"]||"x"), campos:c}); }
     for(const d in dias) for(const x of dias[d]) x._total=r.total||null;   // nº de OTs que a Agenda indica (para saber se a leitura ficou completa)
+    // 23/12/2026: Agenda lida só em parte → as OTs já recolhidas que não apareceram ficam; e uma OT já realizada nunca sai do dia
+    const parcial=!r.total||r.total>r.ots.length;
+    for(const d in dias){ const lidas=new Set(dias[d].map(x=>x.campos["Nº OT"]));
+      for(const x of AGR[d]?.ots||[]){ const n=x.campos?.["Nº OT"]; if(n&&!lidas.has(n)&&(parcial||realizada(x))) dias[d].push({...x,_total:null}); } }
     for(const d in dias) dias[d].sort((a,b)=>(a.campos["Hora início"]||"").localeCompare(b.campos["Hora início"]||""));
-    if(SESSAO) await chamarGuias({acao:"agenda_guardar",lote:"",dias});
+    const enviado=await agpGuardar(dias);
     for(const d in dias) AGR[d]={data:d,ots:dias[d],gerado:new Date().toISOString()};
     DIAS=DIAS.filter(d=>!d.rapida); juntarAgendaRapida();
-    const falta=r.total&&r.total>r.ots.length?` · ⚠ a Agenda indica ${r.total}: faltam ${r.total-r.ots.length} (deslize mais vezes na macro)`:"";
+    const falta=(enviado?"":AGP_AVISO)+(r.total&&r.total>r.ots.length?` · ⚠ a Agenda indica ${r.total}: faltam ${r.total-r.ots.length} (deslize mais vezes na macro)`:"");
     CAP_MSG=`✓ ${r.ots.length} OT${r.ots.length>1?"s":""} lidas da Agenda (texto exato) · ${Object.keys(dias).map(d=>d.slice(8,10)+"/"+d.slice(5,7)).join(", ")}${falta}`; aviso(CAP_MSG);
     try{ render(); }catch(_){} if(VISTA==="ini") renderIni();
   }catch(e){ CAP_MSG="⚠ Leitura da Agenda: "+esc(e.message||e); aviso(CAP_MSG); }
@@ -1215,11 +1226,11 @@ async function lerColetaTexto(texto, agendaFresca){
       const agAtual=agendaFresca&&i>=0?Object.fromEntries(["Hora início","Hora fim","Estado"].map(k=>[k,dias[d][i].campos?.[k]]).filter(([,v])=>v)):{};
       if(i>=0) dias[d][i]={...dias[d][i], ...novo, campos:{...dias[d][i].campos, ...o.campos, ...agAtual}}; else dias[d].push(novo); }
     for(const d in dias) dias[d].sort((a,b)=>(a.campos["Hora início"]||"").localeCompare(b.campos["Hora início"]||""));
-    if(SESSAO) await chamarGuias({acao:"agenda_guardar",lote:"",dias});
+    const enviado=await agpGuardar(dias);
     for(const d in dias) AGR[d]={data:d,ots:dias[d],gerado:new Date().toISOString()};
     DIAS=DIAS.filter(d=>!d.rapida); juntarAgendaRapida();
     const nEq=ots.reduce((s,o)=>s+o.equip.filter(e=>e["Nº Série"]).length,0), nMat=ots.reduce((s,o)=>s+o.naoser.filter(n=>/^MAT_/i.test(n["Código"])).length,0);
-    CAP_MSG=`✓ ${ots.length} OT${ots.length>1?"s":""} completa${ots.length>1?"s":""} (texto exato) · ${nEq} nº de série · ${nMat} materiais`; aviso(CAP_MSG);
+    CAP_MSG=`✓ ${ots.length} OT${ots.length>1?"s":""} completa${ots.length>1?"s":""} (texto exato) · ${nEq} nº de série · ${nMat} materiais${enviado?"":AGP_AVISO}`; aviso(CAP_MSG);
     try{ render(); }catch(_){} if(VISTA==="ini") renderIni();
   }catch(e){ CAP_MSG="⚠ Leitura das OTs: "+esc(e.message||e); aviso(CAP_MSG); }
 }
@@ -1392,9 +1403,14 @@ function aplicarExcluidas(){ if(!EXCL||!EXCL.length) return; const S=new Set(EXC
 async function contaGuardar(extra){
   const t=await token(); if(!t) throw new Error("Sessão terminada. Entre de novo.");
   const r=await fetch(`${SUPA_URL}/auth/v1/user`,{method:"PUT",headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t,"Content-Type":"application/json"},
-    body:JSON.stringify({data:{cr_folgas:FOLGAS||{},cr_excluidas:EXCL||[],...extra}})});
+    body:JSON.stringify({data:extra})});   // 23/12/2026: só o que mudou (antes, um aparelho ainda sem os dados da conta gravava folgas/exclusões vazias por cima)
   if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.msg||j.error_description||j.message||("erro "+r.status)); } }
-async function exclGuardar(lista){ const ant=EXCL; EXCL=[...new Set(lista)]; try{ await contaGuardar({}); try{ localStorage.setItem("cr-excl",JSON.stringify(EXCL)); }catch(_){} }catch(e){ EXCL=ant; throw e; } }
+async function contaLer(){ const t=await token(); if(!t) throw new Error("Sessão terminada. Entre de novo.");
+  const r=await fetch(`${SUPA_URL}/auth/v1/user`,{headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t}}); if(!r.ok) throw new Error("não consegui ler a conta (erro "+r.status+")");
+  return (await r.json())?.user_metadata||{}; }
+async function exclGuardar(lista){ const ant=EXCL; try{
+  const tirar=new Set((ant||[]).filter(k=>!lista.includes(k))), um=await contaLer();   // parte da lista da conta (outro aparelho pode ter excluído mais)
+  EXCL=[...new Set([...(Array.isArray(um.cr_excluidas)?um.cr_excluidas:[]),...lista])].filter(k=>!tirar.has(k)); await contaGuardar({cr_excluidas:EXCL}); try{ localStorage.setItem("cr-excl",JSON.stringify(EXCL)); }catch(_){} }catch(e){ EXCL=ant; throw e; } }
 function fotDesenhar(){
   const el=$("#fOt"); if(!el) return;
   const {de,ate,ult,menos}=fotIntervalo(), dias=diasNoPeriodo(true);
@@ -2233,7 +2249,7 @@ const PLCM={lista:[], mapa:new Map(), ok:null, aba:"ot", ot:null, gps:null, gpsE
 const plcmNorm=s=>String(s||"").trim().toUpperCase().replace(/\s+/g," ");
 async function plcmCarregar(){
   try{ const r=await pvPedido("/rest/v1/plc_manual?select=*&order=atualizado_em.desc&limit=5000"); PLCM.lista=r||[]; PLCM.ok=true; }
-  catch(e){ PLCM.ok=false; PLCM.erro=e.message; PLCM.lista=[]; }
+  catch(e){ PLCM.ok=false; PLCM.erro=e.message; }   // 23/12/2026: falha de leitura não é "todos removidos" → fica a última lista conhecida
   PLCM.mapa=new Map(PLCM.lista.map(p=>[plcmNorm(p.plc),p]));
 }
 // OTs com PLC mas sem Latitude/Longitude PLC: usa a coordenada marcada à mão (não mexe se o Field Service já a tem)
@@ -2359,6 +2375,7 @@ async function plcmGravar(){
     if(pc&&!confirm(`O Field Service tem ${pc[0]}, ${pc[1]} para o PLC ${plc}. Substituir pelas novas coordenadas?`)) return; }
   PLCM.aGravar=true; plcmEstado();
   try{ await pvPedido("/rest/v1/plc_manual?on_conflict=plc",{method:"POST",body:JSON.stringify(linha),headers:{Prefer:"resolution=merge-duplicates,return=minimal"}});
+    PLCM.lista=[linha,...PLCM.lista.filter(x=>plcmNorm(x.plc)!==plc)]; PLCM.mapa.set(plc,linha);   // vale já, mesmo que a releitura falhe
     toast(`PLC ${plc} guardado ✓`); await plcmCarregar(); plcmAplicar(); feedPlcAplicar(); PLCM.ot=null; PLCM.sel=null; plcmFechar(); polRefrescar();
     try{ if(MAPA) desenharPercurso(); }catch(_){}
   }catch(e){ toast("Não foi possível guardar: "+(e.message||e)); }
@@ -2714,7 +2731,7 @@ function folgasGuardar(mesIso,lista){
   const novo={...(FOLGAS||{}),[mesIso]:[...new Set(lista)].sort()};
   FOLGAS=novo; try{ localStorage.setItem("cr-folgas",JSON.stringify(novo)); }catch(_){}   // fica já marcada neste telemóvel
   // a conta é atualizada em segundo plano (com limite de 15 s): o calendário muda logo, mesmo sem rede
-  return Promise.race([contaGuardar({cr_folgas:novo}).then(()=>true),new Promise((_,er)=>setTimeout(()=>er(new Error("sem resposta do servidor")),15000))])
+  return Promise.race([contaLer().then(um=>contaGuardar({cr_folgas:{...(um.cr_folgas||{}),...novo}})).then(()=>true),new Promise((_,er)=>setTimeout(()=>er(new Error("sem resposta do servidor")),15000))])
     .catch(e=>{ FOLGAS_ERRO=e.message||String(e); return false; }); }   // não conseguiu guardar na conta: fica só neste telemóvel
 let FOLGAS_ERRO="";
 // mês AAAA-MM do bloco de produtividade (o pacote do PC não traz 'mes': tira-se das datas dos dias)
@@ -2811,7 +2828,15 @@ function finComTelemovel0(M0){
 function finMesTelemovel(){
   if(!FINC||!(FINC.meses||[]).length||!FINC.por_mes) return;
   const pad=n=>String(n).padStart(2,"0"), h=new Date(), hoje=`${h.getFullYear()}-${pad(h.getMonth()+1)}-${pad(h.getDate())}`;
-  const mes=hoje.slice(0,4)+hoje.slice(5,7);
+  const atual=hoje.slice(0,4)+hoje.slice(5,7);
+  // 23/12/2026: monta todos os meses depois do último do PC (antes só o atual: ao mudar o mês, o anterior desaparecia se o PC não o tivesse enviado)
+  const doPC=FINC.meses.map(String).filter(m=>FINC.por_mes[m]&&!FINC.por_mes[m]._telemovel).sort(), fila=[atual];
+  if(doPC.length){ let y=+doPC[doPC.length-1].slice(0,4), n=+doPC[doPC.length-1].slice(4,6); for(let i=0;i<12;i++){ if(++n>12){ n=1; y++; } const m=y+pad(n); if(m>=atual) break; fila.push(m); } }
+  for(const m of fila) finMontarMes(m,hoje,m===atual);
+  FINC.meses.sort((a,b)=>String(b).localeCompare(String(a)));
+}
+function finMontarMes(mes,hoje,ehAtual){
+  const pad=n=>String(n).padStart(2,"0");
   if(FINC.por_mes[mes]&&!FINC.por_mes[mes]._telemovel) return;
   const base=FINC.meses.map(m=>FINC.por_mes[m]).find(M=>M&&M.prod&&(M.prod.dias||[]).length&&+M.prod.meta_dia>0);
   if(!base) return;
@@ -2819,10 +2844,10 @@ function finMesTelemovel(){
   const ano=+mes.slice(0,4), mm=+mes.slice(4,6), nd=new Date(ano,mm,0).getDate(), dias=[];
   for(let d=1;d<=nd;d++){ const data=`${ano}-${pad(mm)}-${pad(d)}`, dow=(new Date(ano,mm-1,d).getDay()+6)%7;
     dias.push({data,dow,trabalho:trabDow[dow],valor:0,previsto:0,ots:0,mix:{},passado:data<=hoje}); }
-  const P={dias,meta_dia:B.meta_dia,referencia:B.referencia||{},combos:B.combos||[],corte:hoje};
+  const P={dias,meta_dia:B.meta_dia,referencia:B.referencia||{},combos:B.combos||[],corte:ehAtual?hoje:dias[dias.length-1].data};
   finRecalc(P);
   FINC.por_mes[mes]={mes,tem_auto:false,_telemovel:true,ots:[],ots_resumo:{seguimento:0},custos:{},prod:P};
-  if(!FINC.meses.includes(mes)){ FINC.meses=[mes,...FINC.meses]; if(!FIN_MES||FIN_MES<mes) FIN_MES=mes; }
+  if(!FINC.meses.includes(mes)){ FINC.meses=[mes,...FINC.meses]; if(ehAtual&&(!FIN_MES||FIN_MES<mes)) FIN_MES=mes; }
 }
 function renderFin(){
   const el=$("#vFin");
@@ -3553,7 +3578,12 @@ async function carregar(silencioso){
   if(!silencioso) $("#sinc").textContent="a atualizar…";
   try{
     const t=await token(); if(!t) throw new Error("A sessão terminou. Entre de novo.");
-    try{ await pvCarregar(); }catch(e){ console.warn("Pré-venda:",e.message); }
+    // 23/12/2026: com rede fraca este pedido ficava pendurado e nem a cópia local aparecia. O gestor já conhecido neste
+    // aparelho não espera por ele; os outros esperam no máximo 9 s. (Quem pode ler o quê continua a ser decidido no Supabase.)
+    const pvP=pvCarregar().catch(e=>{ console.warn("Pré-venda:",e.message); });
+    const pvG=pvLS.ler("cr-pv-eu"); if(pvG&&pvG.email===SESSAO?.email&&pvG.eu?.perfis?.includes("gestor")){ if(!PV.eu) PV.eu=pvG.eu;
+      pvP.then(()=>{ try{ if(PV_SO()) mudarVista("pv"); else if(VISTA==="pv") renderPv(); else if(VISTA==="ini") renderIni(); }catch(_){} }); }
+    else await Promise.race([pvP,new Promise(ok=>setTimeout(ok,9000))]);
     if(PV_SO()||(PV.eu&&!PV.eu.perfis.length&&PV.eu.email!=="cmgrtelecom@gmail.com")){ $("#sinc").textContent=""; mudarVista("pv"); ULTIMA=Date.now(); return; }
     if(VISTA==="pv") renderPv();
     const r=await fetch(`${SUPA_URL}/rest/v1/dias?select=data,pacote,atualizado&order=data.desc&limit=2000`,{headers:{apikey:SUPA_KEY,Authorization:"Bearer "+t}});
@@ -3566,8 +3596,11 @@ async function carregar(silencioso){
     AGR=((data.find(x=>x.pacote&&x.pacote.tipo==="agenda_rapida")||{}).pacote||{}).dias||{};
     COMB=(data.find(x=>x.pacote&&x.pacote.tipo==="combustivel")||{}).pacote||null;
     DIAS=data.filter(x=>x.pacote&&!["guias","financas","custos_entrada","capturas","agenda_rapida","combustivel"].includes(x.pacote.tipo)).map(x=>({...x.pacote,_atualizado:x.atualizado}));
-    try{ await plcmCarregar(); }catch(_){}
+    AGR=await agpJuntar(AGR);   // recolhas feitas sem rede, ainda por enviar
+    const plcSig=()=>PLCM.lista.map(p=>p.plc+p.lat+","+p.lng).join("|"), plcAntes=plcSig(); let plcTarde=false;
+    const plcP=plcmCarregar().catch(()=>{}); await Promise.race([plcP,new Promise(ok=>setTimeout(ok,PLCM.lista.length?0:1200))]);
     juntarAgendaRapida();
+    plcTarde=true; plcP.then(()=>{ if(!plcTarde) return; try{ plcmAplicar(); feedPlcAplicar(); if(plcSig()!==plcAntes){ render(); if(VISTA==="ini") renderIni(); if(ABERTA) desenharFicha(); } }catch(_){} });
     if(!AUTO_LIDO&&/^#(texto|auto)$/.test(location.hash)){ AUTO_LIDO=true; setTimeout(()=>lerTelemovel(null,true),200); }   // aberto pela macro: lê sozinho
     if(VISTA==="guia") renderGuia();
     if(VISTA==="fin"&&!FIN_ADD) renderFin();
@@ -3643,7 +3676,7 @@ const pvNotificar=id=>pvFuncao({acao:"notificar",id}).catch(e=>console.warn("Pr�
 
 // ---------------------------------------------------------------- carregar
 async function pvCarregar(){
-  try{ PV.eu=await pvRpc("pv_eu_info",{}); PV.instalado=true; }
+  try{ PV.eu=await pvRpc("pv_eu_info",{}); PV.instalado=true; pvLS.gravar("cr-pv-eu",{email:SESSAO?.email,eu:PV.eu}); }
   catch(e){ if(e.status===404||e.code==="PGRST202"){ PV.instalado=false; PV.eu=null; return; } PV.instalado=PV.instalado??null; throw e; }
   document.body.classList.toggle("so-pv",PV_SO());
   if(!PV.eu.perfis.length){ PV.enc=[]; return; }
@@ -5313,10 +5346,12 @@ const OFF_TIMEOUT=9000;      // rede fraca: depois disto usa a cópia
 function offDB(){ if(OFF.db) return OFF.db;
   OFF.db=new Promise((ok,ko)=>{ try{ const r=indexedDB.open("cr-offline",1);
     r.onupgradeneeded=()=>{ const d=r.result; if(!d.objectStoreNames.contains("dias")) d.createObjectStore("dias",{keyPath:"data"}); if(!d.objectStoreNames.contains("get")) d.createObjectStore("get"); if(!d.objectStoreNames.contains("meta")) d.createObjectStore("meta"); };
-    r.onsuccess=()=>ok(r.result); r.onerror=()=>ko(r.error); }catch(e){ ko(e); } });
+    r.onsuccess=()=>{ const d=r.result; d.onversionchange=()=>{ d.close(); OFF.db=null; }; ok(d); }; r.onerror=()=>ko(r.error); }catch(e){ ko(e); } });
   return OFF.db; }
-async function offTx(loja,modo,fn){ const d=await offDB(); return new Promise((ok,ko)=>{ const t=d.transaction(loja,modo), s=t.objectStore(loja); let res; try{ res=fn(s); }catch(e){ ko(e); return; }
-  t.oncomplete=()=>ok(res&&res.result!==undefined?res.result:res); t.onerror=()=>ko(t.error); t.onabort=()=>ko(t.error); }); }
+async function offTx(loja,modo,fn){ if(modo==="readwrite"&&!SESSAO) return undefined;   // depois de Sair nada volta a ser guardado
+  const d=await offDB(); return new Promise((ok,ko)=>{ const t=d.transaction(loja,modo), s=t.objectStore(loja); let res; try{ res=fn(s); }catch(e){ ko(e); return; }
+  t.oncomplete=()=>ok(res instanceof IDBRequest?res.result:res);   // sem registo = undefined (antes devolvia o próprio pedido e uma falha de rede passava por "lista vazia")
+  t.onerror=()=>ko(t.error); t.onabort=()=>ko(t.error); }); }
 const offTodos=()=>offTx("dias","readonly",s=>s.getAll());
 const offMeta=(k,v)=>v===undefined?offTx("meta","readonly",s=>s.get(k)):offTx("meta","readwrite",s=>s.put(v,k));
 // fetch com tempo máximo (5G fraco fica "pendurado" em vez de falhar)
@@ -5328,7 +5363,12 @@ const offEhGet=(u,o)=>typeof u==="string"&&u.startsWith(SUPA_URL+"/rest/v1/")&&!
 const offResp=(obj,origem)=>new Response(JSON.stringify(obj),{status:200,headers:{"Content-Type":"application/json","X-CR-Origem":origem}});
 // sincronização incremental da tabela dias
 async function offSincronizar(headers){
-  const leve=await offFetch(`${SUPA_URL}/rest/v1/dias?select=data,atualizado&order=data.desc&limit=5000`,{headers});
+  const pedirLista=()=>offFetch(`${SUPA_URL}/rest/v1/dias?select=data,atualizado&order=data.desc&limit=5000`,{headers});
+  let leve=await pedirLista();
+  if(leve.status===401){   // token caducado (a renovação falhou por rede fraca): renova e repete; só fecha a sessão se o Supabase recusar a renovação
+    const t0=SESSAO?.access_token; if(SESSAO) SESSAO.expires_at=0; const t=await token();
+    if(t&&t===t0) throw new Error("rede fraca: sessão por renovar");
+    if(t){ headers={...headers,Authorization:"Bearer "+t}; leve=await pedirLista(); } }
   if(leve.status===401) throw Object.assign(new Error("A sessão terminou. Entre de novo."),{auth:true});
   const lista=await leve.json(); if(!leve.ok) throw new Error(lista.message||("erro "+leve.status));
   const local=new Map((await offTodos()).map(x=>[x.data,x]));
@@ -5373,22 +5413,33 @@ window.fetch=async function(url,opc){
       if(c){ OFF.modo="cache"; OFF.falhou=true; offEtiqueta(); return new Response(c.t,{status:200,headers:{"Content-Type":"application/json","X-CR-Origem":"local"}}); }
       throw e; }
   }
-  return _fetchOrig(url,opc);
+  const resp=await _fetchOrig(url,opc);
+  // 23/12/2026: depois de gravar, a cópia antiga dessa tabela deixa de servir (senão, com rede fraca, voltava a posição/estado de antes)
+  if(resp.ok&&u.startsWith(SUPA_URL+"/rest/v1/")){ let b=u.split("?")[0]+"?"; const rpc=/\/rpc\/(\w+)/.exec(u);
+    if(rpc) b=/^pv_(eu_info|duplicados)$/.test(rpc[1])||!rpc[1].startsWith("pv_")?"":SUPA_URL+"/rest/v1/pv_";
+    if(b) try{ await offTx("get","readwrite",s=>s.delete(IDBKeyRange.bound(b,b+"\uffff"))); }catch(_){ } }
+  return resp;
 };
 // sessão: sem rede (ou rede fraca) NÃO fecha a sessão; só fecha se o Supabase disser que o refresh é inválido
+let TOKEN_EM=null;   // uma renovação de cada vez (o refresh_token só serve uma vez)
 token=async function(){
   if(!SESSAO) return null;
-  if(SESSAO.expires_at*1000-Date.now()<90000){
-    try{ gravarSessao(await auth("refresh_token",{refresh_token:SESSAO.refresh_token})); }
-    catch(e){ const rede=e instanceof TypeError||e.name==="AbortError"||navigator.onLine===false||/fetch|network|rede/i.test(e.message||"");
-      if(!rede){ gravarSessao(null); sessao(false); return null; }
-      OFF.modo="cache"; OFF.falhou=true; return SESSAO.access_token; }   // usa a cópia local até a rede voltar
-  }
+  if(SESSAO.expires_at*1000-Date.now()<90000){ if(!TOKEN_EM) TOKEN_EM=tokenRenovar().finally(()=>{ TOKEN_EM=null; }); return TOKEN_EM; }
   return SESSAO.access_token;
 };
+async function tokenRenovar(){
+  {
+    try{ gravarSessao(await auth("refresh_token",{refresh_token:SESSAO.refresh_token})); }
+    catch(e){ if(!SESSAO) return null;
+      // só uma recusa do Supabase fecha a sessão; erro do servidor (5xx, 429) ou de rede não
+      if([400,401,403].includes(e.status)){ gravarSessao(null); sessao(false); return null; }
+      OFF.modo="cache"; OFF.falhou=true; return SESSAO.access_token; }   // usa a cópia local até a rede voltar
+  }
+  return SESSAO?SESSAO.access_token:null;
+}
 { const _auth=auth; auth=async function(t,c){ const ctl=new AbortController(), tm=setTimeout(()=>ctl.abort(),OFF_TIMEOUT);
     try{ const r=await _fetchOrig(`${SUPA_URL}/auth/v1/token?grant_type=${t}`,{method:"POST",headers:{apikey:SUPA_KEY,"Content-Type":"application/json"},body:JSON.stringify(c),signal:ctl.signal});
-      const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error_description||j.msg||j.message||("erro "+r.status));
+      const j=await r.json().catch(()=>({})); if(!r.ok) throw Object.assign(new Error(j.error_description||j.msg||j.message||("erro "+r.status)),{status:r.status});
       return {access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600),email:j.user?.email}; }
     finally{ clearTimeout(tm); } }; }
 // etiqueta no topo: "📴 sem rede · dados de 29/11 08:10"
@@ -5400,12 +5451,39 @@ function offEtiqueta(){
     b.textContent="📴 sem rede"+(q?" · dados de "+q:""); b.title="A mostrar a cópia guardada no telemóvel. Toque para tentar atualizar."; }
 }
 (()=>{ const st=document.createElement("style"); st.textContent=`.off-etq{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 62px);z-index:21;font-size:12.5px;font-weight:700;padding:5px 12px;border-radius:999px;background:#fff3cd;color:#7a5600;border:1px solid #e0b84a;cursor:pointer;white-space:nowrap;box-shadow:0 4px 12px #0002}`; document.head.appendChild(st); })();
-{ const _c=carregar; carregar=async function(){ const r=await _c.apply(this,arguments); try{ offEtiqueta(); }catch(_){ } return r; }; }
+{ const _c=carregar; carregar=async function(silencioso){
+    if(A_CARREGAR){ OFF.outraVez=true; return; }   // chegaram dados novos a meio: repete no fim (antes perdia-se e ficava o ecrã antigo)
+    const r=await _c.apply(this,arguments); try{ offEtiqueta(); }catch(_){ }
+    if(OFF.outraVez){ OFF.outraVez=false; setTimeout(()=>{ if(SESSAO) carregar(true); },50); }
+    agpEnviar().catch(()=>{}); return r; }; }
+// ---- Recolhas por enviar (23/12/2026): o que a macro leu fica logo no telemóvel; se a rede falhar, segue sozinho quando voltar.
+const AGP={mapa:null, em:null}, AGP_AVISO=" · 📴 sem rede: guardado no telemóvel, segue sozinho quando a rede voltar", AGP_LINHA="2000-01-05";
+async function agpLer(){ if(!AGP.mapa){ let m=null; try{ m=await offMeta("agPend"); }catch(_){ } AGP.mapa=AGP.mapa||(m&&typeof m==="object"?m:{}); } return AGP.mapa; }
+const agpGravar=()=>offMeta("agPend",AGP.mapa||{}).catch(()=>{});
+async function agpJuntar(agr){ const P=await agpLer(), out={...(agr||{})}; for(const d in P) if(!out[d]||String(P[d].gerado)>String(out[d].gerado||"")) out[d]=P[d]; return out; }
+async function agpGuardar(dias){   // true = já está na nuvem; false = ficou no telemóvel, à espera de rede
+  if(!SESSAO) return true;
+  const P=await agpLer(), gerado=new Date().toISOString(); for(const d in dias) P[d]={data:d,ots:dias[d],gerado}; await agpGravar();
+  try{ await offTx("dias","readwrite",s=>{ const q=s.get(AGP_LINHA); q.onsuccess=()=>{ const l=q.result||{data:AGP_LINHA,atualizado:"local",pacote:{tipo:"agenda_rapida",data:AGP_LINHA,ots:[],resumo:{},dias:{}}};
+      l.pacote.dias={...(l.pacote.dias||{})}; for(const d in dias) l.pacote.dias[d]={data:d,ots:dias[d],gerado}; s.put(l); }; }); }catch(_){ }
+  return agpEnviar();
+}
+async function agpEnviar(){ if(AGP.em){ await AGP.em.catch(()=>{}); }
+  AGP.em=(async()=>{ const P=await agpLer(), ds=Object.keys(P); if(!ds.length) return true; if(!SESSAO) return false;
+    const vai=Object.fromEntries(ds.map(d=>[d,P[d].ots])), g=Object.fromEntries(ds.map(d=>[d,P[d].gerado]));
+    try{ await Promise.race([chamarGuias({acao:"agenda_guardar",lote:"",dias:vai}),new Promise((_,ko)=>setTimeout(()=>ko(new Error("sem resposta")),25000))]); }
+    catch(e){ console.warn("Recolha por enviar:",e.message||e); return false; }
+    for(const d of ds) if(P[d]&&P[d].gerado===g[d]) delete P[d]; await agpGravar(); return true; })();
+  try{ return await AGP.em; } finally{ AGP.em=null; } }
 offMeta("ultSync").then(v=>{ if(v) OFF.ultSync=+v; }).catch(()=>{});
 window.addEventListener("online",()=>{ OFF.falhou=false; OFF.syncPag=0; offEtiqueta(); setTimeout(()=>{ try{ if(SESSAO) carregar(true); }catch(_){ } },800); });
 window.addEventListener("offline",()=>{ OFF.modo="cache"; OFF.falhou=true; offEtiqueta(); });
 // Sair: apaga a cópia local (dados de clientes não ficam no aparelho)
-(()=>{ const b=$("#btnSair"); if(b) b.addEventListener("click",()=>{ try{ OFF.db=null; indexedDB.deleteDatabase("cr-offline"); }catch(_){ } },true); })();
+(()=>{ const b=$("#btnSair"); if(b) b.addEventListener("click",e=>{
+  if(AGP.mapa&&Object.keys(AGP.mapa).length&&!confirm("Há recolhas deste telemóvel que ainda não foram enviadas (sem rede). Se sair agora, perdem-se. Sair mesmo assim?")){ e.preventDefault(); e.stopImmediatePropagation(); return; }
+  // fecha a ligação antes de apagar: com ela aberta, o navegador deixava o apagar em espera e os dados ficavam no aparelho
+  const ant=OFF.db; OFF.db=null; AGP.mapa={}; Promise.resolve(ant).then(d=>{ try{ d&&d.close(); }catch(_){ } }).catch(()=>{}).then(()=>{ try{ indexedDB.deleteDatabase("cr-offline"); }catch(_){ } });
+  try{ GEO.cache={}; localStorage.removeItem(GEO.chave); localStorage.removeItem("cr-pv-eu"); }catch(_){ } },true); })();
 // ====================================================================== 🌵 PERGUNTE AO CACTUS — pesquisa inteligente (28/11/2026)
 // Uma caixa só: escreve-se (ou dita-se) de qualquer forma e procura em TUDO o que a Consulta já tem:
 // OTs (nº, cliente, contactos, morada, CP, conta de serviço, Access ID, nº de série, PD/TAP, Feed), PLCs (das OTs,
@@ -6337,6 +6415,7 @@ async function plcmRemover(ref){
   catch(e){ return toast("Não foi possível remover: "+(e.message||e)); }
   const rem=plcgRemLer(); rem[k]={lat:+m.lat,lng:+m.lng,em:new Date().toISOString()}; plcgRemGravar(rem);
   try{ await pvPedido("/rest/v1/pv_plcs?plc=eq."+encodeURIComponent(m.plc)+"&fonte=eq.manual",{method:"DELETE",headers:{Prefer:"return=minimal"}}); }catch(_){ }   // o PC também o faz
+  PLCM.lista=PLCM.lista.filter(x=>plcmNorm(x.plc)!==k); PLCM.mapa.delete(k);
   await plcmCarregar(); plcgRepor(); try{ plcmAplicar(); }catch(_){ } try{ feedPlcAplicar(); }catch(_){ }
   toast(`PLC ${m.plc} removido ✓`);
   PLCM.editar=null; if(!$("#plcm")?.hidden) plcmDesenhar();
@@ -6364,7 +6443,7 @@ function plcgRepor(){
     if(!ainda&&Date.now()-Date.parse(r.em||0)>7*864e5){ delete rem[k]; mudou=true; } }
   if(mudou) plcgRemGravar(rem);
 }
-{ const _c=plcmCarregar; plcmCarregar=async function(){ const r=await _c.apply(this,arguments); try{ plcgRepor(); }catch(_){ } return r; }; }
+{ const _c=plcmCarregar; plcmCarregar=async function(){ const r=await _c.apply(this,arguments); if(PLCM.ok) try{ plcgRepor(); }catch(_){ } return r; }; }
 
 // aviso por baixo da referência: este PLC já tem posição → ao guardar, a nova passa a valer
 function plcgAvisoRef(){
@@ -6438,7 +6517,7 @@ document.addEventListener("click",e=>{
 .plcg-b button,.plcg-av button,.tr-plcpop .plcg-rm{padding:4px 9px;font-size:12.5px}
 .plcg-rm{color:#b42318!important;border-color:#f1b5ae!important}`; document.head.appendChild(st); }
 
-// ---- 19/12/2026 (v51): correções depois do caso "Lucia Vieira da Cunha"
+// ---- 19/12/2026 (v51): correções das posições de PLC que não passavam para a ficha
 // a) referência escrita de outra forma ("YFL09-155" / "PLC-YFL09-155" / com espaços) também casa com a OT
 const plcgChave=s=>plcmNorm(s).replace(/^PLC[\s\-_]*/,"").replace(/[^A-Z0-9]/g,"");
 { const _ap=plcmAplicar; plcmAplicar=function(){ const r=_ap.apply(this,arguments);
