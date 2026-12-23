@@ -1,13 +1,13 @@
 // CR Telecom Consulta — service worker (permite instalar como app e receber notificações da pré-venda).
 // Página: rede com tempo máximo (3,5 s) e, se a rede for fraca ou não houver, abre logo a cópia guardada.
 // Bibliotecas (Leaflet…) e mosaicos dos mapas já vistos ficam guardados para funcionar sem rede. Dados: ver offline.js na página.
-const CACHE = "cr-consulta-v53";
+const CACHE = "cr-consulta-v54";
 const MAPAS = "cr-mapas-v1", MAPAS_MAX = 2500;
 const LIBS = "cr-libs-v1";   // bibliotecas numa cache própria: antes apagavam-se a cada versão nova e, sem rede, os mapas não abriam
 const LIBS_URL = ["https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js", "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"];
 const guardarLibs = () => caches.open(LIBS).then((c) => Promise.allSettled(LIBS_URL.map((x) => c.match(x).then((m) => m || c.add(x)))));
 const BASE = ["./", "./index.html", "./manifest.webmanifest?v=2", "./icon-192.png", "./icon-512.png"];
-self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE)).then(() => self.skipWaiting())); });
+self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE.map((x) => new Request(x, { cache: "reload" })))).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE && k !== MAPAS && k !== LIBS).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
   guardarLibs().catch(() => {});
@@ -26,8 +26,9 @@ self.addEventListener("fetch", (e) => {
       return resp; }))));
     return;
   }
+  // "no-cache": confirma sempre com o GitHub se há versão nova (senão o Chrome servia a antiga até 10 min)
   if (u.origin !== self.location.origin) return;  // Supabase: direto à rede (a página guarda a sua cópia dos dados)
-  const rede = fetch(r).then((resp) => { if (resp.ok) { const cp = resp.clone(); caches.open(CACHE).then((c) => c.put(r, cp)); } return resp; });
+  const rede = fetch(r, { cache: "no-cache" }).then((resp) => { if (resp.ok) { const cp = resp.clone(); caches.open(CACHE).then((c) => c.put(r, cp)); } return resp; });
   e.respondWith(comTempo(rede, TEMPO).catch(() => caches.match(r).then((m) => m || caches.match("./index.html")).then((m) => m || rede)));
   e.waitUntil(rede.catch(() => {}));   // mesmo que abra a cópia, a versão nova fica guardada para a próxima vez
 });

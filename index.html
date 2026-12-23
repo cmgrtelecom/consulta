@@ -869,6 +869,7 @@ const fSem=d=>DIAS_SEM[new Date(d+"T12:00:00").getDay()];
 const fMin=m=>m==null?"–":(m>=60?`${Math.floor(m/60)}h${String(m%60).padStart(2,"0")}`:`${m} min`);
 function toast(t){const e=$("#toast");e.textContent=t;e.hidden=false;clearTimeout(e._t);e._t=setTimeout(()=>e.hidden=true,3200);}
 
+const VERSAO="54";
 let AGR={}, CAP_MSG="", AUTO_LIDO=false;
 let DIAS=[], PERIODO="30", ESTADO="todas", DB=null, ABERTA=null, TAB="det";
 const CAMPOS=["Nº OT","Estado","Hora início","Hora fim","Tipo de tarefa","Tipo de OT","Categoria","Tecnologia","Tipo de cliente","Nome de cliente","Contacto acompanhamento","Contacto de cliente","Contactos alternativos","Morada","Morada Completa","Coordenadas cliente","Distância PLC–cliente","Início agendamento","Fim agendamento","Password ONT","Conta de serviço","Observações","Sintoma","Fibra ligada","Reincidente Manut","Reincidente RGU","Parceiro responsável","PD","TAP / CMPT","Lig. prédio","N.º UA / PA","Cód. emp.","PLC","Tipo infraestrutura","N.º porta PLC","Access ID","Latitude PLC","Longitude PLC","Célula"];
@@ -899,7 +900,7 @@ function mudarVista(v){ VISTA=v; document.querySelectorAll(".vistas [data-v],.bn
 document.querySelectorAll(".vistas [data-v],.bnav [data-v]").forEach(b=>b.onclick=()=>mudarVista(b.dataset.v));
 // menu ⋯
 $("#btnMenu").onclick=e=>{ e.stopPropagation(); const p=$("#menu3Pop"); p.hidden=!p.hidden; $("#btnMenu").setAttribute("aria-expanded",String(!p.hidden));
-  $("#menuInfo").textContent=[(SESSAO&&SESSAO.email)||"", $("#sinc").textContent].filter(Boolean).join(" · "); };
+  $("#menuInfo").textContent=["versão "+VERSAO,(SESSAO&&SESSAO.email)||"", $("#sinc").textContent].filter(Boolean).join(" · "); };
 document.addEventListener("click",e=>{ const p=$("#menu3Pop"); if(p&&!p.hidden&&!e.target.closest("#menu3")) p.hidden=true; });
 $("#fab").onclick=()=>{ FIN_SUB="custos"; FIN_ADD=true; FC_DOC=null; mudarVista("fin"); };
 // ---------- Leitura rápida pelo telemóvel (MacroDroid → texto do ecrã → Consulta; sem PC)
@@ -3525,16 +3526,16 @@ async function pwlDesbloquear(){
   if(Date.now()-PWL.aberto<PWL.ABERTO_MS) return;
   if(!window.PublicKeyCredential||!navigator.credentials) throw new Error("Este navegador não permite desbloquear com a impressão digital ou o PIN.");
   const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
-  let id=await pwlGet("cfg","cred");
+  let id=await pwlGet("cfg","cred2");   // "cred" (antes da v54) já não se usa: essa chave perdeu-se no Android e o pedido ficava sempre a falhar
   if(!id||PWL.refazer){   // 1.ª vez neste telemóvel (ou a chave deixou de existir no Android — 23/12/2026): regista o desbloqueio do aparelho (impressão digital / PIN / padrão)
-    const c=await navigator.credentials.create({publicKey:{rp:{name:"CR Telecom Consulta"},user:{id:rnd(16),name:"cr-tecnico",displayName:"Técnico CR Telecom"},
+    const c=await navigator.credentials.create({publicKey:{rp:{name:"CR Telecom Consulta"},user:{id:new TextEncoder().encode("cr-consulta-tecnico"),name:"cr-tecnico",displayName:"Técnico CR Telecom"},
       challenge:rnd(32),pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],timeout:60000,attestation:"none",
       authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required",residentKey:"preferred"}}});
     const ad=c.response.getAuthenticatorData?new Uint8Array(c.response.getAuthenticatorData()):null;
     if(!ad||!(ad[32]&4)) throw new Error("O telemóvel não confirmou a impressão digital / PIN.");   // registar também exige a impressão digital / PIN
-    await pwlPut("cfg","cred",new Uint8Array(c.rawId)); PWL.refazer=false; PWL.aberto=Date.now(); return; }
+    await pwlPut("cfg","cred2",new Uint8Array(c.rawId)); PWL.refazer=false; PWL.aberto=Date.now(); return; }
   let a; try{ a=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:"public-key",id,transports:["internal"]}],userVerification:"required",timeout:60000}}); }
-  catch(e){ PWL.refazer=true; throw e; }   // cancelado ou chave inexistente (o navegador não distingue): o toque seguinte regista de novo
+  catch(e){ PWL.refazer=true; try{ await pwlOp("cfg","readwrite",x=>x.delete("cred2")); }catch(_){ } throw e; }   // cancelado ou chave inexistente (o navegador não distingue): o toque seguinte regista de novo
   if(!(new Uint8Array(a.response.authenticatorData)[32]&4)) throw new Error("O telemóvel não confirmou a impressão digital / PIN.");
   PWL.aberto=Date.now(); }
 async function pwlVer(n){ const v=await pwlGet("pw",n); if(!v) throw new Error("Esta password não foi lida neste telemóvel.");
